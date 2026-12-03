@@ -5,11 +5,16 @@ mod engine;
 mod export;
 mod midi;
 mod music;
+mod plugins;
 mod project;
 mod sounds;
 mod ui;
 
 fn main() -> eframe::Result {
+    // A copy of Oxbeat started only to look at one plug-in.
+    if let Some(code) = plugins::scan::probe_main() {
+        std::process::exit(code);
+    }
     let options = eframe::NativeOptions {
         viewport: egui::ViewportBuilder::default()
             .with_title("Oxbeat")

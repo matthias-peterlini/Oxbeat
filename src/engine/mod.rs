@@ -665,11 +665,13 @@ fn render_notes(
         state.instrument.render(left, right);
         return;
     }
+    let whole = state.instrument.renders_whole_blocks();
     let mut cur = start;
     loop {
         // Fire every event at exactly `cur`; find the next one after it. Note-offs
         // first, so a note ending where a same-pitch note starts doesn't cut the new one.
         let mut next = end;
+        state.instrument.set_event_offset((cur - start) as usize);
         for pass_on in [false, true] {
             for clip in &track.clips {
                 for note in &clip.notes {
@@ -693,13 +695,18 @@ fn render_notes(
                 }
             }
         }
-        let a = (cur - start) as usize;
-        let b = (next - start) as usize;
-        state.instrument.render(&mut left[a..b], &mut right[a..b]);
+        if !whole {
+            let a = (cur - start) as usize;
+            let b = (next - start) as usize;
+            state.instrument.render(&mut left[a..b], &mut right[a..b]);
+        }
         if next >= end {
             break;
         }
         cur = next;
+    }
+    if whole {
+        state.instrument.render(left, right);
     }
 }
 

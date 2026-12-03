@@ -14,6 +14,8 @@ pub enum Instrument {
     Drums(DrumKit),
     Sampler(Sampler),
     SoundFont(Box<SoundFontInstrument>),
+    /// A VST3 plug-in. Runs whole blocks, with notes placed by `set_event_offset`.
+    Plugin(Box<crate::plugins::Runner>),
 }
 
 /// One SoundFont preset on one MIDI channel (channel 10 for drum kits).
@@ -50,6 +52,7 @@ impl Instrument {
             Instrument::Drums(d) => d.note_on(pitch, velocity),
             Instrument::Sampler(s) => s.note_on(pitch, velocity),
             Instrument::SoundFont(f) => f.synth.note_on(f.channel, pitch as i32, velocity as i32),
+            Instrument::Plugin(p) => p.note_on(pitch, velocity),
         }
     }
 
@@ -60,6 +63,7 @@ impl Instrument {
             Instrument::Drums(d) => d.note_off(pitch),
             Instrument::Sampler(s) => s.note_off(pitch),
             Instrument::SoundFont(f) => f.synth.note_off(f.channel, pitch as i32),
+            Instrument::Plugin(p) => p.note_off(pitch),
         }
     }
 
@@ -70,6 +74,7 @@ impl Instrument {
             Instrument::Drums(d) => d.all_notes_off(),
             Instrument::Sampler(s) => s.all_notes_off(),
             Instrument::SoundFont(f) => f.synth.note_off_all(false),
+            Instrument::Plugin(p) => p.all_notes_off(),
         }
     }
 
@@ -84,6 +89,20 @@ impl Instrument {
             Instrument::Drums(d) => d.render(left, right),
             Instrument::Sampler(s) => s.render(left, right),
             Instrument::SoundFont(f) => f.synth.render(left, right),
+            Instrument::Plugin(p) => p.render(left, right),
+        }
+    }
+
+    /// True when notes go in with `set_event_offset` and the whole block is rendered
+    /// at once, rather than rendering up to each note.
+    pub fn renders_whole_blocks(&self) -> bool {
+        matches!(self, Instrument::Plugin(_))
+    }
+
+    /// Notes from now on start this many samples into the next `render`.
+    pub fn set_event_offset(&mut self, offset: usize) {
+        if let Instrument::Plugin(p) = self {
+            p.set_offset(offset);
         }
     }
 }

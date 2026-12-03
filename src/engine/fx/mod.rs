@@ -9,7 +9,8 @@ pub mod pitch;
 pub mod space;
 pub mod tone;
 
-use crate::project::effects::{Effect, EffectKind};
+use crate::plugins::{PluginRef, Runner, Shared};
+use crate::project::effects::{Effect, EffectKey, EffectKind};
 
 enum Unit {
     Gate(dynamics::Gate),
@@ -21,6 +22,9 @@ enum Unit {
     Chorus(space::Chorus),
     Delay(space::Delay),
     Reverb(Box<space::Reverb>),
+    Plugin(Box<Runner>),
+    /// A plug-in that isn't loaded: the sound passes through.
+    Missing,
 }
 
 impl Unit {
@@ -35,6 +39,7 @@ impl Unit {
             EffectKind::Chorus => Unit::Chorus(space::Chorus::new(sr)),
             EffectKind::Delay => Unit::Delay(space::Delay::new(sr)),
             EffectKind::Reverb => Unit::Reverb(Box::new(space::Reverb::new(sr))),
+            EffectKind::Plugin => Unit::Missing,
         }
     }
 
@@ -49,6 +54,8 @@ impl Unit {
             Unit::Chorus(u) => u.set(e),
             Unit::Delay(u) => u.set(e),
             Unit::Reverb(u) => u.set(e),
+            // Plug-in parameters are turned in the plug-in itself.
+            Unit::Plugin(_) | Unit::Missing => {}
         }
     }
 
@@ -63,12 +70,14 @@ impl Unit {
             Unit::Chorus(u) => u.process(l, r),
             Unit::Delay(u) => u.process(l, r),
             Unit::Reverb(u) => u.process(l, r),
+            Unit::Plugin(u) => u.process(l, r),
+            Unit::Missing => {}
         }
     }
 }
 
 struct Slot {
-    kind: EffectKind,
+    key: EffectKey,
     on: bool,
     unit: Unit,
 }
@@ -80,15 +89,30 @@ pub struct Chain {
 
 impl Chain {
     /// Build the DSP for `effects`. Allocates: call off the audio thread.
+    /// Plug-in effects stay silent pass-throughs; see `build_with`.
     pub fn build(effects: &[Effect], sample_rate: u32) -> Chain {
+        Self::build_with(effects, sample_rate, &|_| None)
+    }
+
+    /// Like `build`, with `plugin` giving the running instance of each plug-in effect.
+    pub fn build_with(
+        effects: &[Effect],
+        sample_rate: u32,
+        plugin: &dyn Fn(&PluginRef) -> Option<Shared>,
+    ) -> Chain {
         let sr = sample_rate.max(1) as f32;
         let mut chain = Chain {
             slots: effects
                 .iter()
                 .map(|e| Slot {
-                    kind: e.kind,
+                    key: e.key(),
                     on: e.on,
-                    unit: Unit::new(e.kind, sr),
+                    unit: match e.plugin.as_ref().and_then(plugin) {
+                        Some(p) if e.kind == EffectKind::Plugin => {
+                            Unit::Plugin(Box::new(Runner::new(p)))
+                        }
+                        _ => Unit::new(e.kind, sr),
+                    },
                 })
                 .collect(),
         };
@@ -96,19 +120,19 @@ impl Chain {
         chain
     }
 
-    /// The kinds of effect in the chain, in order.
-    pub fn kinds(effects: &[Effect]) -> Vec<EffectKind> {
-        effects.iter().map(|e| e.kind).collect()
+    /// What the chain for `effects` is built for, in order.
+    pub fn kinds(effects: &[Effect]) -> Vec<EffectKey> {
+        effects.iter().map(Effect::key).collect()
     }
 
-    /// True when this chain was built for effects of these kinds in this order.
+    /// True when this chain was built for these effects in this order.
     pub fn matches(&self, effects: &[Effect]) -> bool {
         self.slots.len() == effects.len()
             && self
                 .slots
                 .iter()
                 .zip(effects)
-                .all(|(s, e)| s.kind == e.kind)
+                .all(|(s, e)| s.key == e.key())
     }
 
     /// Take over the knob positions of `effects`. Does nothing unless the chain was

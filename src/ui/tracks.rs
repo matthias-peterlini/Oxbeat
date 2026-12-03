@@ -81,6 +81,7 @@ fn kind_icon(kind: &TrackKind) -> &'static str {
 /// Subtitle under the track name: the sound it plays, or "Voice".
 fn kind_label(track: &Track) -> String {
     match track.sound() {
+        Some(s) if crate::plugins::is_plugin_sound(s) => "VST3 plug-in".into(),
         Some(s) => crate::music::starter::known_name(s)
             .map_or_else(|| crate::project::display_name(s), str::to_string),
         None => "Voice".into(),
@@ -538,24 +539,25 @@ fn track_header(
     );
     // Name + subtitle
     let x = tile.right() + 12.0;
-    p.text(
-        pos2(x, rect.top() + 22.0),
-        Align2::LEFT_CENTER,
-        &track.name,
-        bold(13.5),
-        TEXT,
-    );
-    p.text(
-        pos2(x, rect.top() + 41.0),
-        Align2::LEFT_CENTER,
-        kind_label(track),
-        font(11.5),
-        TEXT_DIM,
-    );
+    let voice = track.is_audio();
+    // Long names stop short of the buttons on the right.
+    let room = rect.right() - if voice { 104.0 } else { 76.0 } - x - 6.0;
+    for (text, font_id, y, color) in [
+        (track.name.clone(), bold(13.5), 22.0, TEXT),
+        (kind_label(track), font(11.5), 41.0, TEXT_DIM),
+    ] {
+        let mut job = egui::text::LayoutJob::simple_singleline(text, font_id, color);
+        job.wrap = egui::text::TextWrapping::truncate_at_width(room.max(10.0));
+        let galley = p.layout_job(job);
+        p.galley(
+            pos2(x, rect.top() + y - galley.size().y / 2.0),
+            galley,
+            color,
+        );
+    }
 
     // Mute / solo / volume on the right.
     let mut changed = false;
-    let voice = track.is_audio();
     let controls = Rect::from_min_max(
         pos2(
             rect.right() - if voice { 104.0 } else { 76.0 },

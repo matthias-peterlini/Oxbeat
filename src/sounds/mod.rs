@@ -218,6 +218,9 @@ pub fn load(sound: &str, sample_rate: u32) -> Result<Instrument, String> {
     if let Some(b) = Instrument::builtin(sound, sample_rate) {
         return Ok(b);
     }
+    if crate::plugins::is_plugin_sound(sound) {
+        return Err("plug-ins are loaded by the studio, not as sound files".into());
+    }
     let r = resolve(sound)?;
     if !r.path.exists() {
         return Err(format!("{} is missing", r.path.display()));

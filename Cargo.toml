@@ -24,6 +24,7 @@ shine-rs = "0.1.5"
 symphonia = { version = "0.6.1", default-features = false, features = ["wav", "flac", "ogg", "vorbis", "mp3", "pcm"] }
 thiserror = "2.0.21"
 ureq = "3.5.1"
+vst3-host = { version = "0.11.2", default-features = false }
 zip = { version = "9.5.0", default-features = false, features = ["deflate"] }
 
 [dev-dependencies]

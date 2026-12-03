@@ -14,7 +14,8 @@ use crate::engine::commands::{EngineCommand, EngineEvent, METER_TRACKS, Meters, 
 use crate::engine::fx::Chain;
 use crate::engine::instrument::{Instrument, sound_hash};
 use crate::engine::sampler::SampleData;
-use crate::project::effects::EffectKind;
+use crate::plugins::PluginRef;
+use crate::project::effects::{Effect, EffectKey};
 use crate::project::{Clip, Note, Project, TrackKind};
 
 /// Voice takes shorter than this (an accidental tap of R) are thrown away.
@@ -118,6 +119,13 @@ impl Waveform {
 }
 
 /// A fresh folder for the takes of a project that hasn't been saved yet.
+/// A plug-in the song uses, running.
+struct LivePlugin {
+    /// The plug-in's sound id (bundle and class), to notice when a key changes plug-in.
+    identity: String,
+    shared: crate::plugins::Shared,
+}
+
 pub fn unsaved_audio_dir() -> PathBuf {
     let stamp = std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)
@@ -176,9 +184,15 @@ pub struct Studio {
     pub track_levels: Vec<f32>,
     pub master_level: [f32; 2],
     /// Kinds of effect in the chain the engine has for each track.
-    fx_sent: HashMap<u64, Vec<EffectKind>>,
+    fx_sent: HashMap<u64, Vec<EffectKey>>,
     /// Kinds of mastering effect the engine has.
-    master_fx_sent: Vec<EffectKind>,
+    master_fx_sent: Vec<EffectKey>,
+    /// Running plug-ins: instruments by track id, effects by `PluginRef::id`.
+    plugins: HashMap<u64, LivePlugin>,
+    /// Settings of plug-ins taken out of the song, so undo brings them back as they were.
+    parked_states: HashMap<u64, String>,
+    /// Open plug-in editor windows, by the same keys as `plugins`.
+    editors: HashMap<u64, vst3_host::PluginWindow>,
     /// Sound id each track's engine instrument was built (or is being built) from.
     loaded: HashMap<u64, String>,
     /// Tracks waiting for a file or pack instrument from the loader -> its sound id.
@@ -238,6 +252,9 @@ impl Studio {
             master_level: [0.0; 2],
             fx_sent: HashMap::new(),
             master_fx_sent: Vec::new(),
+            plugins: HashMap::new(),
+            parked_states: HashMap::new(),
+            editors: HashMap::new(),
             loaded: HashMap::new(),
             loading: HashMap::new(),
             loader: Loader::sounds(),
@@ -326,7 +343,26 @@ impl Studio {
             // Built-in synths and kits are instant; anything else is decoded on the
             // loader's thread and handed over in `poll_loads`. Until then the track
             // is silent or keeps its previous instrument.
-            if let Some(instrument) = Instrument::builtin(&sound, self.sample_rate) {
+            if crate::plugins::is_plugin_sound(&sound) {
+                self.loading.remove(&track);
+                let instrument = match self.plugin_instrument(track, &sound) {
+                    Ok(shared) => {
+                        self.failed.remove(&track);
+                        Instrument::Plugin(Box::new(crate::plugins::Runner::new(shared)))
+                    }
+                    Err(e) => {
+                        self.load_errors
+                            .push(format!("Could not load the plug-in: {e}"));
+                        self.failed.insert(track);
+                        Instrument::None
+                    }
+                };
+                self.shared.send(EngineCommand::SetInstrument {
+                    track,
+                    sound: sound_hash(&sound),
+                    instrument: Box::new(instrument),
+                });
+            } else if let Some(instrument) = Instrument::builtin(&sound, self.sample_rate) {
                 self.failed.remove(&track);
                 self.loading.remove(&track);
                 self.shared.send(EngineCommand::SetInstrument {
@@ -340,6 +376,7 @@ impl Studio {
             }
             self.loaded.insert(track, sound);
         }
+        self.drop_unused_plugins();
         if self
             .selected_clip
             .is_some_and(|c| self.project.clip(c).is_none())
@@ -530,27 +567,210 @@ impl Studio {
         // The engine hands back the chains of deleted tracks by itself.
         self.fx_sent
             .retain(|id, _| self.project.track(*id).is_some());
+        let mut rebuild: Vec<(Option<u64>, Vec<Effect>)> = Vec::new();
         for t in &self.project.tracks {
             let kinds = Chain::kinds(&t.effects);
             let sent = self.fx_sent.get(&t.id);
             if sent == Some(&kinds) || (sent.is_none() && kinds.is_empty()) {
                 continue;
             }
-            self.shared.send(EngineCommand::SetEffects {
-                track: t.id,
-                chain: Box::new(Chain::build(&t.effects, self.sample_rate)),
-            });
             self.fx_sent.insert(t.id, kinds);
+            rebuild.push((Some(t.id), t.effects.clone()));
         }
         let kinds = Chain::kinds(&self.project.master_effects);
         if kinds != self.master_fx_sent {
-            self.shared
-                .send(EngineCommand::SetMasterEffects(Box::new(Chain::build(
-                    &self.project.master_effects,
-                    self.sample_rate,
-                ))));
             self.master_fx_sent = kinds;
+            rebuild.push((None, self.project.master_effects.clone()));
         }
+        for (track, effects) in rebuild {
+            for e in &effects {
+                if let Some(r) = &e.plugin
+                    && let Err(err) = self.plugin_effect(r)
+                {
+                    self.load_errors
+                        .push(format!("Could not load the plug-in \"{}\": {err}", r.name));
+                }
+            }
+            let plugins = &self.plugins;
+            let chain = Box::new(Chain::build_with(&effects, self.sample_rate, &|r| {
+                plugins.get(&r.id).map(|p| p.shared.clone())
+            }));
+            self.shared.send(match track {
+                Some(track) => EngineCommand::SetEffects { track, chain },
+                None => EngineCommand::SetMasterEffects(chain),
+            });
+        }
+    }
+
+    /// The running instance for key `key` of the plug-in `path`/`uid`, loading it
+    /// (with `state`, or the settings it had when last removed) if needed.
+    fn live_plugin(
+        &mut self,
+        key: u64,
+        path: &Path,
+        uid: &str,
+        state: Option<&str>,
+    ) -> Result<crate::plugins::Shared, String> {
+        let identity = crate::plugins::sound_id(path, uid);
+        if let Some(p) = self.plugins.get(&key)
+            && p.identity == identity
+        {
+            return Ok(p.shared.clone());
+        }
+        self.editors.remove(&key);
+        let parked = self.parked_states.remove(&key);
+        let state = state.or(parked.as_deref());
+        let shared = crate::plugins::instantiate(path, uid, state, self.sample_rate)?;
+        self.plugins.insert(
+            key,
+            LivePlugin {
+                identity,
+                shared: shared.clone(),
+            },
+        );
+        Ok(shared)
+    }
+
+    fn plugin_instrument(
+        &mut self,
+        track: u64,
+        sound: &str,
+    ) -> Result<crate::plugins::Shared, String> {
+        let (path, uid) = crate::plugins::parse_sound(sound)
+            .ok_or_else(|| format!("\"{sound}\" is not a plug-in"))?;
+        let state = self
+            .project
+            .track(track)
+            .and_then(|t| t.plugin_state.clone());
+        self.live_plugin(track, &path, &uid, state.as_deref())
+    }
+
+    fn plugin_effect(&mut self, r: &PluginRef) -> Result<crate::plugins::Shared, String> {
+        self.live_plugin(r.id, &r.path, &r.uid, r.state.as_deref())
+    }
+
+    /// Keys of every plug-in the song uses, with the plug-in each should be.
+    fn plugins_in_use(&self) -> HashMap<u64, String> {
+        let mut used = HashMap::new();
+        for t in &self.project.tracks {
+            if let Some(sound) = t.sound()
+                && crate::plugins::is_plugin_sound(sound)
+            {
+                used.insert(t.id, sound.to_string());
+            }
+        }
+        let effects = self
+            .project
+            .tracks
+            .iter()
+            .flat_map(|t| &t.effects)
+            .chain(&self.project.master_effects);
+        for r in effects.filter_map(|e| e.plugin.as_ref()) {
+            used.insert(r.id, crate::plugins::sound_id(&r.path, &r.uid));
+        }
+        used
+    }
+
+    /// Let go of plug-ins the song no longer uses, remembering their settings.
+    fn drop_unused_plugins(&mut self) {
+        let used = self.plugins_in_use();
+        let gone: Vec<u64> = self
+            .plugins
+            .iter()
+            .filter(|(k, p)| used.get(k) != Some(&p.identity))
+            .map(|(k, _)| *k)
+            .collect();
+        for key in gone {
+            self.editors.remove(&key);
+            if let Some(p) = self.plugins.remove(&key)
+                && let Some(state) = crate::plugins::capture(&p.shared)
+            {
+                self.parked_states.insert(key, state);
+            }
+        }
+    }
+
+    /// The running plug-in for an instrument track or a plug-in effect.
+    pub fn plugin(&self, key: u64) -> Option<&crate::plugins::Shared> {
+        self.plugins.get(&key).map(|p| &p.shared)
+    }
+
+    /// Write every plug-in's current settings into the song, ready to save.
+    pub fn capture_plugin_states(&mut self) {
+        if self.plugins.is_empty() {
+            return;
+        }
+        let state = |key: u64| {
+            self.plugins
+                .get(&key)
+                .and_then(|p| crate::plugins::capture(&p.shared))
+        };
+        let mut instruments = Vec::new();
+        let mut effects = Vec::new();
+        for t in &self.project.tracks {
+            if t.sound().is_some_and(crate::plugins::is_plugin_sound)
+                && let Some(s) = state(t.id)
+            {
+                instruments.push((t.id, s));
+            }
+        }
+        for e in self
+            .project
+            .tracks
+            .iter()
+            .flat_map(|t| &t.effects)
+            .chain(&self.project.master_effects)
+        {
+            if let Some(r) = &e.plugin
+                && let Some(s) = state(r.id)
+            {
+                effects.push((r.id, s));
+            }
+        }
+        for (track, s) in instruments {
+            if let Some(t) = self.project.track_mut(track) {
+                t.plugin_state = Some(s);
+            }
+        }
+        let all = self
+            .project
+            .tracks
+            .iter_mut()
+            .flat_map(|t| &mut t.effects)
+            .chain(&mut self.project.master_effects);
+        for e in all {
+            if let Some(r) = &mut e.plugin
+                && let Some((_, s)) = effects.iter().find(|(id, _)| *id == r.id)
+            {
+                r.state = Some(s.clone());
+            }
+        }
+    }
+
+    /// Open the plug-in's own window, or bring it back if it is open.
+    pub fn open_plugin_editor(&mut self, key: u64) -> Result<(), String> {
+        let shared = self
+            .plugins
+            .get(&key)
+            .ok_or("the plug-in is not loaded")?
+            .shared
+            .clone();
+        if !crate::plugins::lock(&shared).has_editor() {
+            return Err("this plug-in has no window of its own".into());
+        }
+        let mut window = vst3_host::PluginWindow::new(shared);
+        window.open().map_err(|e| e.to_string())?;
+        self.editors.insert(key, window);
+        Ok(())
+    }
+
+    /// Keep open plug-in windows answering; forget closed ones. True while any is open.
+    pub fn service_plugin_editors(&mut self) -> bool {
+        self.editors.retain(|_, w| {
+            let _ = w.service_platform_events();
+            w.is_open() && !w.closed_by_user()
+        });
+        !self.editors.is_empty()
     }
 
     /// Give the engine the audio of new clips, take back removed ones, and keep audio
@@ -623,6 +843,12 @@ impl Studio {
 
     /// The engine now runs at `sr`: rebuild every instrument for it.
     pub fn set_sample_rate(&mut self, sr: u32) {
+        // Plug-ins are set up for one rate: start them again, keeping their settings.
+        if sr != self.sample_rate {
+            self.capture_plugin_states();
+            self.editors.clear();
+            self.plugins.clear();
+        }
         self.sample_rate = sr;
         self.loaded.clear();
         self.fx_sent.clear();
@@ -1080,6 +1306,62 @@ mod tests {
             end.commands,
             end.events,
         )
+    }
+
+    #[test]
+    fn plugin_instruments_and_effects_load_save_and_come_back_on_undo() {
+        let Some(dir) = crate::plugins::tests::test_bundles() else {
+            return;
+        };
+        let (mut s, mut crx, _etx) = studio();
+        let track = s.project.tracks[0].id;
+        let synth = crate::plugins::sound_id(&dir.join("OxbeatTestSynth.vst3"), "");
+        set_sound(&mut s, track, &synth);
+        s.sync();
+        assert!(s.plugin(track).is_some());
+        assert!(instruments_sent(&mut crx, track).contains(&sound_hash(&synth)));
+
+        let info = crate::plugins::scan::probe(&dir.join("OxbeatTestGain.vst3")).unwrap();
+        let id = s.project.new_id();
+        s.project.tracks[0].effects.push(Effect::plugin(&info, id));
+        s.sync();
+        let gain = s.plugin(id).unwrap().clone();
+        crate::plugins::set_param(&gain, 0, 0.2);
+        // The engine would play a block; here we do.
+        crate::plugins::Runner::new(gain.clone()).process(&mut [0.0; 32], &mut [0.0; 32]);
+        drop(gain);
+
+        // Saving writes each plug-in's settings into the song.
+        s.capture_plugin_states();
+        assert!(s.project.tracks[0].plugin_state.is_some());
+        let saved = s.project.tracks[0].effects[0].plugin.clone().unwrap();
+        assert!(saved.state.is_some());
+        let json = serde_json::to_string(&s.project).unwrap();
+        let back: Project = serde_json::from_str(&json).unwrap();
+        assert_eq!(back.tracks[0].effects[0].plugin, Some(saved));
+
+        // Removed, the plug-in is let go; undo brings it back as it was.
+        s.history.reset(&s.project);
+        s.project.tracks[0].effects[0]
+            .plugin
+            .as_mut()
+            .unwrap()
+            .state = None;
+        s.history.reset(&s.project);
+        s.project.tracks[0].effects.clear();
+        s.sync();
+        assert!(s.plugin(id).is_none());
+        s.undo();
+        let back = s.plugin(id).expect("restored by undo");
+        let value = crate::plugins::params(back)[0].value;
+        assert!((value - 0.2).abs() < 1e-6, "{value}");
+
+        // A copied track gets plug-ins of its own.
+        s.duplicate_track(track);
+        let copy = &s.project.tracks[1];
+        let copy_fx = copy.effects[0].plugin.as_ref().unwrap().id;
+        assert_ne!(copy_fx, id);
+        assert!(s.plugin(copy_fx).is_some() && s.plugin(copy.id).is_some());
     }
 
     #[test]

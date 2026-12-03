@@ -3,3 +3,5 @@
 
 # Wrangler (website preview and deploy)
 .wrangler/
+tools/test-vst3/target/
+tools/test-vst3/Cargo.lock

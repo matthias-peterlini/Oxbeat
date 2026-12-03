@@ -38,6 +38,7 @@ track that already makes sound.
 | **Record** | Record what you play as notes, or your voice or an instrument through a microphone, with a level meter and monitoring. |
 | **Edit** | Move, stretch, split and duplicate clips. Draw and fix notes in a piano roll, or program beats on a drum grid. Quantize in one click. |
 | **Effects** | Reverb, delay, EQ, compressor, distortion, chorus, noise gate, de-esser and pitch correction, with one-click vocal presets. |
+| **Plug-ins** | Play VST3 instruments and use VST3 effects (Valhalla, Surge XT, Vital and the rest). Turn their knobs in Oxbeat or open their own window; their settings are saved with the song. |
 | **Mix** | A mixer with faders, pan and meters for every track, and a master limiter so a loud song never distorts. |
 | **Master** | One-click mastering styles: Balanced, Warm, Punchy, Bright & Loud. |
 | **Stay in time** | Metronome, count-in before recording, and a loop range for practising a section. |
@@ -60,6 +61,10 @@ track that already makes sound.
 <tr>
 <td><img src="docs/screenshots/beats.png" alt="The drum grid"><br><sub>Drum grid</sub></td>
 <td><img src="docs/screenshots/editor.png" alt="The piano roll"><br><sub>Piano roll</sub></td>
+</tr>
+<tr>
+<td><img src="docs/screenshots/plugins.png" alt="A VST3 synth and effect"><br><sub>VST3 instruments and effects</sub></td>
+<td></td>
 </tr>
 </table>
 
@@ -133,8 +138,23 @@ Oxbeat is written in Rust. The interface is [egui](https://github.com/emilk/egui
 MIDI go through [cpal](https://github.com/RustAudio/cpal) and
 [midir](https://github.com/Boddlnagg/midir). The audio engine runs on its own real-time thread
 and never allocates, locks or touches the disk there; everything heavy is prepared elsewhere
-and handed over through lock-free queues. A project is a folder (`MySong.oxbeat`) holding a
+and handed over through lock-free queues. VST3 plug-ins are hosted with
+[vst3-host](https://github.com/HelgeSverre/rust-vst3-host); they are looked at in a separate
+process first, so a broken plug-in can't crash the app, and the audio thread only ever *tries*
+a plug-in's lock, so the window never makes it wait. A project is a folder (`MySong.oxbeat`) holding a
 readable `project.json` and your recordings.
+
+### Plug-in tests
+
+`tools/test-vst3` builds two tiny VST3 plug-ins (a synth and a gain effect) that the tests load:
+
+```sh
+tools/test-vst3/bundle.sh
+OXBEAT_TEST_VST3=$PWD/tools/test-vst3/target/vst3 cargo test plugin
+```
+
+Oxbeat looks for plug-ins in the usual VST3 folders, in folders added from the Plug-ins list,
+and in any listed in `OXBEAT_VST3_PATH`.
 
 ## Website
 

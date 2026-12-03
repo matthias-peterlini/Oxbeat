@@ -181,6 +181,12 @@ impl Project {
         for c in &mut copy.clips {
             c.id = self.new_id();
         }
+        // Each plug-in on the copy is a separate instance, starting from the same settings.
+        for e in &mut copy.effects {
+            if let Some(p) = &mut e.plugin {
+                p.id = self.new_id();
+            }
+        }
         copy.name = format!("{} copy", copy.name);
         copy.solo = false;
         let new_id = copy.id;

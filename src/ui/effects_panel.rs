@@ -3,8 +3,10 @@
 use egui::{Sense, Ui, vec2};
 
 use super::icons;
+use super::plugins_ui::{self, Shelf};
 use super::studio::Studio;
 use super::theme::{self, ACCENT, SURFACE_2, TEXT, TEXT_DIM, TEXT_FAINT, bold, font};
+use crate::plugins;
 use crate::project::effects::{Effect, EffectKind, PRESETS, Param, Unit, preset};
 
 const KNOB_SIZE: f32 = 38.0;
@@ -64,12 +66,19 @@ enum Edit {
     MoveLeft(usize),
 }
 
-pub fn show(ui: &mut Ui, studio: &mut Studio) {
+pub fn show(ui: &mut Ui, studio: &mut Studio, shelf: &mut Shelf) {
     let selected = studio.selected();
-    let Some(track) = studio.project.track_mut(selected) else {
+    let Some(track) = studio.project.track(selected) else {
         ui.label(egui::RichText::new("Select a track to add effects").color(TEXT_DIM));
         return;
     };
+    // Worked on as a copy, so plug-in cards can reach the studio; written back on change.
+    let mut effects = track.effects.clone();
+    let name = track.name.clone();
+    let instrument_plugin = track
+        .sound()
+        .filter(|s| plugins::is_plugin_sound(s))
+        .map(|_| track.id);
     let mut edit = Edit::None;
 
     ui.horizontal(|ui| {
@@ -78,9 +87,9 @@ pub fn show(ui: &mut Ui, studio: &mut Studio) {
                 .font(theme::icon(16.0))
                 .color(ACCENT),
         );
-        ui.label(egui::RichText::new(format!("{} effects", track.name)).font(bold(13.5)));
+        ui.label(egui::RichText::new(format!("{name} effects")).font(bold(13.5)));
         theme::vsep(ui, 14.0);
-        let hint = if track.effects.is_empty() {
+        let hint = if effects.is_empty() {
             "No effects yet. Add one, or start from a preset."
         } else {
             "Sound flows left to right. Drag a knob; double-click to reset it."
@@ -99,10 +108,23 @@ pub fn show(ui: &mut Ui, studio: &mut Studio) {
                         .add(egui::Button::new(text).min_size(vec2(230.0, 28.0)))
                         .on_hover_text(kind.caption());
                     if r.clicked() {
-                        track.effects.push(Effect::new(kind));
+                        effects.push(Effect::new(kind));
                         edit = Edit::Changed;
                     }
                 }
+                ui.separator();
+                ui.menu_button(
+                    theme::icon_text(icons::PLUG, "VST3 plug-ins", 13.0, TEXT),
+                    |ui| {
+                        ui.set_min_width(260.0);
+                        if let Some(info) = plugins_ui::list(ui, shelf, false, None) {
+                            let id = studio.project.new_id();
+                            effects.push(Effect::plugin(&info, id));
+                            edit = Edit::Changed;
+                            ui.close();
+                        }
+                    },
+                );
             });
             let presets = ui.add(
                 egui::Button::new(theme::icon_text(icons::SPARKLES, "Presets", 13.0, TEXT))
@@ -114,17 +136,17 @@ pub fn show(ui: &mut Ui, studio: &mut Studio) {
                         .add(egui::Button::new(name).min_size(vec2(170.0, 28.0)))
                         .clicked()
                     {
-                        track.effects = preset(name);
+                        effects = preset(name);
                         edit = Edit::Changed;
                     }
                 }
-                if !track.effects.is_empty() {
+                if !effects.is_empty() {
                     ui.separator();
                     if ui
                         .add(egui::Button::new("Remove all").min_size(vec2(170.0, 28.0)))
                         .clicked()
                     {
-                        track.effects.clear();
+                        effects.clear();
                         edit = Edit::Changed;
                     }
                 }
@@ -133,17 +155,20 @@ pub fn show(ui: &mut Ui, studio: &mut Studio) {
     });
     ui.add_space(6.0);
 
-    let count = track.effects.len();
+    let count = effects.len();
     egui::ScrollArea::horizontal()
         .auto_shrink([false, true])
         .show(ui, |ui| {
             ui.horizontal(|ui| {
                 ui.spacing_mut().item_spacing.x = 8.0;
                 ui.set_min_height(CARD_HEIGHT);
-                for (i, effect) in track.effects.iter_mut().enumerate() {
-                    ui.push_id(i, |ui| card(ui, effect, i, count, &mut edit));
+                if let Some(track) = instrument_plugin {
+                    instrument_card(ui, studio, shelf, track);
                 }
-                if count == 0 {
+                for (i, effect) in effects.iter_mut().enumerate() {
+                    ui.push_id(i, |ui| card(ui, studio, shelf, effect, i, count, &mut edit));
+                }
+                if count == 0 && instrument_plugin.is_none() {
                     let (rect, _) = ui.allocate_exact_size(
                         vec2(ui.available_width().max(200.0), CARD_HEIGHT),
                         Sense::hover(),
@@ -152,7 +177,7 @@ pub fn show(ui: &mut Ui, studio: &mut Studio) {
                     ui.painter().text(
                         rect.center(),
                         egui::Align2::CENTER_CENTER,
-                        "Reverb, delay, EQ, compressor, pitch correction and more",
+                        "Reverb, delay, EQ, compressor, pitch correction, VST3 plug-ins and more",
                         font(13.0),
                         TEXT_FAINT,
                     );
@@ -164,16 +189,52 @@ pub fn show(ui: &mut Ui, studio: &mut Studio) {
         Edit::None => return,
         Edit::Changed => {}
         Edit::Remove(i) => {
-            track.effects.remove(i);
+            effects.remove(i);
         }
-        Edit::MoveRight(i) => track.effects.swap(i, i + 1),
-        Edit::MoveLeft(i) => track.effects.swap(i, i - 1),
+        Edit::MoveRight(i) => effects.swap(i, i + 1),
+        Edit::MoveLeft(i) => effects.swap(i, i - 1),
+    }
+    if let Some(track) = studio.project.track_mut(selected) {
+        track.effects = effects;
     }
     studio.sync();
 }
 
-fn card(ui: &mut Ui, effect: &mut Effect, index: usize, count: usize, edit: &mut Edit) {
+/// The card of a plug-in instrument: its knobs, ahead of the effects.
+fn instrument_card(ui: &mut Ui, studio: &mut Studio, shelf: &mut Shelf, track: u64) {
+    let width = plugins_ui::card_width(shelf.params(studio, track).len());
+    egui::Frame::NONE
+        .fill(SURFACE_2)
+        .corner_radius(8)
+        .inner_margin(egui::Margin::symmetric(10, 8))
+        .show(ui, |ui| {
+            ui.set_height(CARD_HEIGHT - 16.0);
+            ui.set_width(width);
+            ui.vertical(|ui| {
+                ui.horizontal(|ui| {
+                    ui.label(
+                        egui::RichText::new(icons::PLUG)
+                            .font(theme::icon(13.0))
+                            .color(ACCENT),
+                    );
+                    ui.label(egui::RichText::new("Instrument").font(bold(12.5)));
+                });
+                plugins_ui::card_controls(ui, studio, shelf, track, true);
+            });
+        });
+}
+
+fn card(
+    ui: &mut Ui,
+    studio: &mut Studio,
+    shelf: &mut Shelf,
+    effect: &mut Effect,
+    index: usize,
+    count: usize,
+    edit: &mut Edit,
+) {
     let specs = effect.kind.params();
+    let plugin = effect.plugin.as_ref().map(|p| p.id);
     // Wide enough for the knobs, and for the title with its buttons.
     let knobs: f32 = specs
         .iter()
@@ -182,9 +243,13 @@ fn card(ui: &mut Ui, effect: &mut Effect, index: usize, count: usize, edit: &mut
             _ => KNOB_CELL + 2.0,
         })
         .sum();
+    let knobs = match plugin {
+        Some(key) => plugins_ui::card_width(shelf.params(studio, key).len()),
+        None => knobs,
+    };
     let title = ui
         .painter()
-        .layout_no_wrap(effect.kind.name().into(), bold(12.5), TEXT)
+        .layout_no_wrap(effect.name().into(), bold(12.5), TEXT)
         .size()
         .x;
     let width = knobs.max(title + 22.0 + 8.0 + 14.0 + 60.0);
@@ -207,7 +272,7 @@ fn card(ui: &mut Ui, effect: &mut Effect, index: usize, count: usize, edit: &mut
                     ui.add_space(4.0);
                     let color = if effect.on { TEXT } else { TEXT_DIM };
                     ui.label(
-                        egui::RichText::new(effect.kind.name())
+                        egui::RichText::new(effect.name())
                             .font(bold(12.5))
                             .color(color),
                     );
@@ -237,6 +302,10 @@ fn card(ui: &mut Ui, effect: &mut Effect, index: usize, count: usize, edit: &mut
                     });
                 });
                 ui.add_space(2.0);
+                if let Some(key) = plugin {
+                    plugins_ui::card_controls(ui, studio, shelf, key, effect.on);
+                    return;
+                }
                 ui.horizontal(|ui| {
                     ui.spacing_mut().item_spacing.x = 2.0;
                     for (i, spec) in specs.iter().enumerate() {

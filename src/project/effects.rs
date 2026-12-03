@@ -13,6 +13,8 @@ pub enum EffectKind {
     Chorus,
     Delay,
     Reverb,
+    /// A VST3 effect; which one is in `Effect::plugin`.
+    Plugin,
 }
 
 /// How a knob's value reads.
@@ -95,6 +97,7 @@ impl EffectKind {
             EffectKind::Chorus => "Chorus",
             EffectKind::Delay => "Delay",
             EffectKind::Reverb => "Reverb",
+            EffectKind::Plugin => "Plug-in",
         }
     }
 
@@ -109,6 +112,7 @@ impl EffectKind {
             EffectKind::Chorus => "Thickens and widens",
             EffectKind::Delay => "Echoes",
             EffectKind::Reverb => "Puts the sound in a room",
+            EffectKind::Plugin => "A VST3 effect",
         }
     }
 
@@ -169,6 +173,8 @@ impl EffectKind {
             EffectKind::Chorus => &CHORUS,
             EffectKind::Delay => &DELAY,
             EffectKind::Reverb => &REVERB,
+            // A plug-in's parameters live in the plug-in.
+            EffectKind::Plugin => &[],
         }
     }
 }
@@ -185,7 +191,13 @@ pub struct Effect {
     /// One value per knob of `kind.params()`, in real units.
     #[serde(default)]
     pub params: Vec<f32>,
+    /// Plug-in effects: which plug-in, and its settings.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub plugin: Option<crate::plugins::PluginRef>,
 }
+
+/// What a chain is built for: the kind, and for plug-ins which instance.
+pub type EffectKey = (EffectKind, u64);
 
 impl Effect {
     pub fn new(kind: EffectKind) -> Self {
@@ -193,6 +205,33 @@ impl Effect {
             kind,
             on: true,
             params: kind.params().iter().map(|p| p.default).collect(),
+            plugin: None,
+        }
+    }
+
+    /// A plug-in effect; `id` must be new to the song.
+    pub fn plugin(info: &crate::plugins::Info, id: u64) -> Self {
+        Self {
+            plugin: Some(crate::plugins::PluginRef {
+                id,
+                path: info.path.clone(),
+                uid: info.uid.clone(),
+                name: info.name.clone(),
+                state: None,
+            }),
+            ..Self::new(EffectKind::Plugin)
+        }
+    }
+
+    pub fn key(&self) -> EffectKey {
+        (self.kind, self.plugin.as_ref().map_or(0, |p| p.id))
+    }
+
+    /// The name to show: the plug-in's own, or the kind's.
+    pub fn name(&self) -> &str {
+        match &self.plugin {
+            Some(p) => &p.name,
+            None => self.kind.name(),
         }
     }
 
@@ -360,6 +399,7 @@ mod tests {
             kind: EffectKind::Delay,
             on: true,
             params: vec![f32::NAN],
+            plugin: None,
         };
         assert_eq!(nan.get(0), 350.0);
     }

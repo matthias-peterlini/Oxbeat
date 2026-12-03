@@ -24,6 +24,7 @@ type PresetRequest = (PathBuf, Option<(String, String)>, String);
 enum Tab {
     BuiltIn,
     Library,
+    Plugins,
     Store,
 }
 
@@ -74,6 +75,8 @@ pub struct Browser {
     filter: String,
     pub packs: PackManager,
     pub errors: Vec<String>,
+    /// VST3 plug-ins installed on this computer.
+    pub plugins: super::plugins_ui::Shelf,
 }
 
 impl Browser {
@@ -88,6 +91,7 @@ impl Browser {
             filter: String::new(),
             packs,
             errors: Vec::new(),
+            plugins: Default::default(),
         }
     }
 
@@ -110,6 +114,12 @@ impl Browser {
         self.target = Target::Track(track);
         self.drums = drums;
         self.filter.clear();
+    }
+
+    /// Open on the plug-in list, to change a track's sound.
+    pub fn open_plugins_for_track(&mut self, track: u64) {
+        self.open_for_track(track, false);
+        self.tab = Tab::Plugins;
     }
 
     fn kind(&self) -> SoundKind {
@@ -288,6 +298,7 @@ fn tab_bar(ui: &mut Ui, tab: &mut Tab) {
         for (t, label) in [
             (Tab::BuiltIn, "Built-in"),
             (Tab::Library, "My Library"),
+            (Tab::Plugins, "Plug-ins"),
             (Tab::Store, "Get More"),
         ] {
             let on = *tab == t;
@@ -584,6 +595,12 @@ fn sounds_page(ui: &mut Ui, studio: &mut Studio, b: &mut Browser, current: Optio
                 ui.add_space(8.0);
                 if link_button(ui, icons::HEADPHONES, "Sound credits") {
                     b.credits_open = true;
+                }
+            }
+            Tab::Plugins => {
+                // Plug-in instruments play drum tracks too (drum samplers).
+                if let Some(info) = super::plugins_ui::list(ui, &mut b.plugins, true, current) {
+                    picked = Some((info.sound_id(), info.name));
                 }
             }
             Tab::Store => store(ui, b),

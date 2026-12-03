@@ -10,6 +10,7 @@ mod loops_panel;
 mod mixer;
 mod new_song;
 mod piano_roll;
+mod plugins_ui;
 mod sound_browser;
 pub mod studio;
 mod theme;
@@ -186,6 +187,41 @@ impl OxbeatApp {
                     self.bottom = Bottom::Mixer;
                 }
                 _ => self.bottom = Bottom::Loops,
+            }
+            return;
+        }
+        // The plug-in list, or a plug-in synth with a plug-in effect.
+        if let Some(rest) = what.strip_prefix("plugins") {
+            let shelf = &mut self.add_track.plugins;
+            shelf.catalog = crate::plugins::scan::scan(
+                &crate::plugins::scan::folders(&[]),
+                &crate::plugins::scan::cache_file(),
+                false,
+                &crate::plugins::scan::probe_isolated,
+            );
+            let synth = shelf.catalog.instruments().next().cloned();
+            let fx = shelf.catalog.effects().next().cloned();
+            let track = self.studio.project.tracks[0].id;
+            if rest == "-fx"
+                && let (Some(synth), Some(fx)) = (synth, fx)
+            {
+                let id = self.studio.project.new_id();
+                if let Some(t) = self.studio.project.track_mut(track) {
+                    t.kind = crate::project::TrackKind::Instrument {
+                        preset: synth.sound_id(),
+                    };
+                    t.name = synth.name.clone();
+                    t.effects = vec![
+                        crate::project::effects::Effect::plugin(&fx, id),
+                        crate::project::effects::Effect::new(
+                            crate::project::effects::EffectKind::Reverb,
+                        ),
+                    ];
+                }
+                self.studio.sync();
+                self.bottom = Bottom::Effects;
+            } else {
+                self.add_track.open_plugins_for_track(track);
             }
             return;
         }
@@ -379,6 +415,7 @@ impl OxbeatApp {
             return;
         }
         self.last_autosave = Instant::now();
+        self.studio.capture_plugin_states();
         let Ok(json) = serde_json::to_string(&self.studio.project) else {
             return;
         };
@@ -475,6 +512,7 @@ impl OxbeatApp {
                 path
             }
         };
+        self.studio.capture_plugin_states();
         let saved = self
             .studio
             .move_audio_to(&dir.join(io::AUDIO_DIR))
@@ -505,6 +543,7 @@ impl OxbeatApp {
         if path.extension().is_none() {
             path.set_extension("mp3");
         }
+        self.studio.capture_plugin_states();
         let ctx = ctx.clone();
         let updates = crate::export::start(
             self.studio.project.clone(),
@@ -908,7 +947,9 @@ impl eframe::App for OxbeatApp {
                             &mut self.chords,
                         ),
                         Bottom::Editor => piano_roll::show(ui, &mut self.studio, &mut self.editor),
-                        Bottom::Effects => effects_panel::show(ui, &mut self.studio),
+                        Bottom::Effects => {
+                            effects_panel::show(ui, &mut self.studio, &mut self.add_track.plugins)
+                        }
                         Bottom::Mixer => mixer::show(ui, &mut self.studio),
                         Bottom::Loops => {
                             let essentials = self.essentials();
@@ -932,6 +973,11 @@ impl eframe::App for OxbeatApp {
             });
 
         sound_browser::show(&ctx, &mut self.studio, &mut self.add_track);
+        self.add_track.plugins.poll();
+        plugins_ui::settings_window(&ctx, &mut self.studio, &mut self.add_track.plugins);
+        if self.studio.service_plugin_editors() {
+            ctx.request_repaint_after(std::time::Duration::from_millis(16));
+        }
         // `show` polls the pack manager; a fresh Essentials install upgrades an untouched
         // starter project to the grand piano.
         for id in std::mem::take(&mut self.add_track.packs.just_installed) {

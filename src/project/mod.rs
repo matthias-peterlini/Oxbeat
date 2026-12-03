@@ -60,6 +60,9 @@ pub struct Track {
     #[serde(default)]
     pub effects: Vec<effects::Effect>,
     pub clips: Vec<Clip>,
+    /// Plug-in instruments: the plug-in's own saved settings, base64.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub plugin_state: Option<String>,
 }
 
 #[derive(Serialize, Deserialize, Clone, Debug, PartialEq)]
@@ -215,6 +218,7 @@ impl Project {
             monitor: false,
             effects: Vec::new(),
             clips: Vec::new(),
+            plugin_state: None,
         });
         id
     }

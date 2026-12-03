@@ -1,0 +1,20 @@
+# Two tiny VST3 plug-ins Oxbeat's tests load: a gain effect, and with
+# `--features synth` a sine synth. Not part of Oxbeat; build with bundle.sh.
+# Based on the gain example of the `vst3` crate (MIT OR Apache-2.0).
+[package]
+name = "oxbeat_test_vst3"
+version = "0.1.0"
+edition = "2024"
+publish = false
+license = "MIT OR Apache-2.0"
+
+[workspace]
+
+[lib]
+crate-type = ["cdylib"]
+
+[features]
+synth = []
+
+[dependencies]
+vst3 = "0.3.0"

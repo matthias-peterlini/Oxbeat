@@ -8,7 +8,7 @@ use std::sync::mpsc;
 use crate::engine::Engine;
 use crate::engine::commands::{EngineCommand, link};
 use crate::engine::fx::Chain;
-use crate::engine::instrument::sound_hash;
+use crate::engine::instrument::{Instrument, sound_hash};
 use crate::engine::transport::beat_to_sample;
 use crate::project::Project;
 
@@ -71,19 +71,37 @@ pub fn render(
         &mut engine,
         EngineCommand::SetProject(Arc::new(project.clone())),
     )?;
+    // Plug-ins get instances of their own for the export, at its rate and with the
+    // song's saved settings. They are made, and dropped, on this thread.
+    let plugin_fx = |effects: &[crate::project::effects::Effect]| -> Result<Chain, String> {
+        let mut loaded = Vec::new();
+        for r in effects.iter().filter_map(|e| e.plugin.as_ref()) {
+            let p = crate::plugins::instantiate(&r.path, &r.uid, r.state.as_deref(), sample_rate)
+                .map_err(|e| format!("Could not load the plug-in \"{}\": {e}", r.name))?;
+            loaded.push((r.id, p));
+        }
+        Ok(Chain::build_with(effects, sample_rate, &|r| {
+            loaded
+                .iter()
+                .find(|(id, _)| *id == r.id)
+                .map(|(_, p)| p.clone())
+        }))
+    };
     if !project.master_effects.is_empty() {
         send(
             &mut engine,
-            EngineCommand::SetMasterEffects(Box::new(Chain::build(
-                &project.master_effects,
-                sample_rate,
-            ))),
+            EngineCommand::SetMasterEffects(Box::new(plugin_fx(&project.master_effects)?)),
         )?;
     }
     for track in &project.tracks {
         if let Some(sound) = track.sound() {
-            let instrument = crate::sounds::load(sound, sample_rate)
-                .map_err(|e| format!("Could not load the sound of \"{}\": {e}", track.name))?;
+            let instrument = if let Some((path, uid)) = crate::plugins::parse_sound(sound) {
+                crate::plugins::instantiate(&path, &uid, track.plugin_state.as_deref(), sample_rate)
+                    .map(|p| Instrument::Plugin(Box::new(crate::plugins::Runner::new(p))))
+            } else {
+                crate::sounds::load(sound, sample_rate)
+            }
+            .map_err(|e| format!("Could not load the sound of \"{}\": {e}", track.name))?;
             send(
                 &mut engine,
                 EngineCommand::SetInstrument {
@@ -98,7 +116,7 @@ pub fn render(
                 &mut engine,
                 EngineCommand::SetEffects {
                     track: track.id,
-                    chain: Box::new(Chain::build(&track.effects, sample_rate)),
+                    chain: Box::new(plugin_fx(&track.effects)?),
                 },
             )?;
         }
@@ -274,6 +292,33 @@ mod tests {
         p.add_instrument_track("Keys");
         let err = render(&p, Path::new("."), 44_100, &mut |_| {}).unwrap_err();
         assert!(err.contains("nothing to export"));
+    }
+
+    #[test]
+    fn plugins_play_in_exports_with_their_saved_settings() {
+        let Some(dir) = crate::plugins::tests::test_bundles() else {
+            return;
+        };
+        let mut p = song();
+        let synth = crate::plugins::sound_id(&dir.join("OxbeatTestSynth.vst3"), "");
+        p.tracks[0].kind = crate::project::TrackKind::Instrument { preset: synth };
+        let out = render(&p, Path::new("."), 44_100, &mut |_| {}).unwrap();
+        assert_eq!(peak(&out[..22_050 * 2]), 0.0);
+        let loud = peak(&out[22_050 * 2..44_100 * 2]);
+        assert!(loud > 0.05, "{loud}");
+
+        // A gain plug-in saved turned all the way down silences the track.
+        let gain_path = dir.join("OxbeatTestGain.vst3");
+        let gain = crate::plugins::instantiate(&gain_path, "", None, 44_100).unwrap();
+        crate::plugins::set_param(&gain, 0, 0.0);
+        let mut r = crate::plugins::Runner::new(gain.clone());
+        r.process(&mut [0.0; 64], &mut [0.0; 64]);
+        let info = crate::plugins::scan::probe(&gain_path).unwrap();
+        let mut fx = crate::project::effects::Effect::plugin(&info, 999);
+        fx.plugin.as_mut().unwrap().state = crate::plugins::capture(&gain);
+        p.tracks[0].effects = vec![fx];
+        let out = render(&p, Path::new("."), 44_100, &mut |_| {}).unwrap();
+        assert_eq!(peak(&out), 0.0);
     }
 
     #[test]
