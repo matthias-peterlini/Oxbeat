@@ -4,7 +4,7 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>Oxbeat — open it and make music</title>
-<meta name="description" content="Oxbeat is a free, open-source music studio for Windows, macOS and Linux. Plug in a keyboard and play, record your voice, add effects, mix and export your song. No account, no subscription.">
+<meta name="description" content="Oxbeat is a free, open-source music studio for Windows, macOS and Linux. Start a song from a style, add loops and chords in your key, record your voice, mix, master and export. No account, no subscription.">
 <link rel="canonical" href="https://oxbeat.it/">
 <link rel="icon" type="image/svg+xml" href="/img/icon.svg?v=2">
 <link rel="icon" type="image/png" href="/img/icon.png?v=2">
@@ -25,8 +25,9 @@
   <div class="wrap top-row">
     <a class="mark" href="/" aria-label="Oxbeat home"><img src="/img/icon.png?v=2" alt="" width="26" height="26">Oxbeat</a>
     <nav class="top-nav" aria-label="Sections">
-      <a href="#play">Try it</a>
+      <a href="#beat">Try it</a>
       <a href="#inside">Features</a>
+      <a href="#compare">Compare</a>
       <a href="#packs">Sounds</a>
       <a href="https://github.com/matthias-peterlini/Oxbeat">GitHub</a>
     </nav>
@@ -37,10 +38,10 @@
 <main>
 
   <section class="hero wrap">
-    <p class="meta"><span>Version <span id="meta-version">0.2.2</span></span><span>Free and open source</span><span>Windows, macOS, Linux</span></p>
+    <p class="meta"><span>Version <span id="meta-version">0.3.0</span></span><span>Free and open source</span><span>Windows, macOS, Linux</span></p>
     <h1>Open it and<br>make music<span class="pad-dot" aria-hidden="true"></span><span class="sr">.</span></h1>
     <div class="hero-foot">
-      <p class="lead">A music studio for people who'd rather play than read a manual. Plug in a keyboard, sing into a microphone, add some reverb, export an MP3. That's it.</p>
+      <p class="lead">A music studio for people who'd rather play than read a manual. Pick a style and a song is already playing. Add loops in your key, sing over it, master it, export an MP3.</p>
       <div class="hero-actions">
         <a class="button" id="hero-dl" href="#download">
           <span class="button-label">Download Oxbeat</span>
@@ -79,12 +80,31 @@
     </div>
   </section>
 
+
+  <section id="beat" class="wrap beat">
+    <div class="beat-head">
+      <h2>Make a beat before you finish reading this.</h2>
+      <p>These are the same grooves Oxbeat's loop library writes for you. Pick a style, press play, then click the squares to make it yours.</p>
+    </div>
+    <div class="machine" id="machine">
+      <div class="machine-bar">
+        <button class="machine-play" id="beat-play" aria-pressed="false"><span class="sr">Play</span></button>
+        <div class="styles" role="group" aria-label="Style" id="beat-styles"></div>
+        <label class="tempo">Tempo <input type="range" id="beat-tempo" min="60" max="170" value="110"><output id="beat-bpm">110</output></label>
+      </div>
+      <div class="grid" id="beat-grid" role="grid" aria-label="Drum steps"></div>
+    </div>
+  </section>
+
   <section id="inside" class="wrap inside">
     <div class="inside-head">
       <h2>A whole studio, none of the homework.</h2>
       <p>The first thing you see is a track that already makes sound. Everything else is one click away.</p>
     </div>
     <ol class="specs">
+      <li><h3>Start</h3><p>Pick a style — pop, hip-hop, trap, lo-fi, house, rock, funk or reggaeton — and get eight bars of drums, bass, chords and a tune to build on.</p></li>
+      <li><h3>Loops</h3><p>Beats, fills, bass lines, chords, arpeggios and melodies, written on the spot in your song's key and tempo. Free to use, always in tune.</p></li>
+      <li><h3>Chords</h3><p>Smart chords put the seven chords of your key on seven pads. Tap 1 to 7 and it sounds right, even if you've never learned a chord.</p></li>
       <li><h3>Play</h3><p>Plug in a MIDI keyboard and it just works. No keyboard? Use the computer keys or the on-screen keys and drum pads.</p></li>
       <li><h3>Record</h3><p>Record what you play as notes, or your voice and guitar through a microphone, with a level meter and monitoring.</p></li>
       <li><h3>Sounds</h3><p>Built-in synths and drum kits. Load SoundFont (SF2), SFZ and plain audio files from your own disk.</p></li>
@@ -92,25 +112,67 @@
       <li><h3>Effects</h3><p>Reverb, delay, EQ, compressor, distortion, chorus, gate, de-esser and pitch correction, plus one-click vocal presets.</p></li>
       <li><h3>Mix</h3><p>A fader, pan and meter for every track, and a limiter on the master so a loud song never distorts.</p></li>
       <li><h3>Keep time</h3><p>Metronome, a one-bar count-in before you record, and a loop range for practising a section.</p></li>
-      <li><h3>Share</h3><p>Export the song as MP3 for friends or WAV in full quality, with reverb and echo left to ring out.</p></li>
-      <li><h3>Undo</h3><p>Every change can be undone and redone, so trying an idea never costs you anything.</p></li>
+      <li><h3>Master</h3><p>One click for a finished sound: Balanced, Warm, Punchy or Bright &amp; Loud, ahead of a limiter that never lets the song clip.</p></li>
+      <li><h3>Share</h3><p>Export the song as MP3 for friends or WAV in full quality, or the notes as a MIDI file for any other music app.</p></li>
+      <li><h3>Relax</h3><p>Undo everything, and Oxbeat keeps a safety copy as you work. If the power goes out, your song is waiting when you come back.</p></li>
       <li><h3>Own it</h3><p>A project is a plain folder holding a readable project file and your recordings. Nothing lives in a cloud.</p></li>
     </ol>
   </section>
 
   <section class="wrap tour" aria-label="Screens">
     <figure class="tour-item">
+      <img src="/img/starters.png" width="1200" height="760" loading="lazy" alt="The New Song dialog: Empty, Pop, Hip-Hop, Trap, Lo-fi, House, Rock, Funk and Reggaeton, each with its tempo and key">
+      <figcaption><h3>Never start from a blank page.</h3><p>Choose a style and Oxbeat lays out a song with drums, bass, chords and a melody, at the right tempo, in a good key. Keep what you like, change the rest.</p></figcaption>
+    </figure>
+    <figure class="tour-item flip">
+      <img src="/img/loops.png" width="1200" height="760" loading="lazy" alt="The loop library under a four-track lo-fi song: styles on the left, cards for beat, busy beat, fill, bass line, chords, arpeggio and melody">
+      <figcaption><h3>Loops that fit, every time.</h3><p>Oxbeat writes each loop for your song, so a bass line is already in your key and a beat already swings at your tempo. Click a card and four bars land at the playhead.</p></figcaption>
+    </figure>
+    <figure class="tour-item">
+      <img src="/img/chords.png" width="1200" height="760" loading="lazy" alt="Smart chords: seven pads labelled F, Gm, Am, Bb, C, Dm and Edim, with their numerals">
+      <figcaption><h3>Play chords without knowing chords.</h3><p>Switch the keyboard to Smart Chords and every pad is a chord of your key, bass note included. Turn on sevenths for a jazzier sound. Change the key and your notes move with it.</p></figcaption>
+    </figure>
+    <figure class="tour-item flip">
       <img src="/img/effects.png" width="1200" height="760" loading="lazy" alt="The effects of a voice track: pitch correction, de-esser, compressor and delay, each with knobs">
       <figcaption><h3>Make your voice sound finished.</h3><p>Pick a vocal preset or build your own chain. Sound flows left to right; drag a knob, double-click it to reset.</p></figcaption>
     </figure>
-    <figure class="tour-item flip">
-      <img src="/img/mixer.png" width="1200" height="760" loading="lazy" alt="The mixer, with a fader and level meter for each track and the master">
-      <figcaption><h3>Balance everything in one place.</h3><p>Every track gets a fader, pan and meter. The master limiter catches the peaks, so the export never clips.</p></figcaption>
-    </figure>
     <figure class="tour-item">
+      <img src="/img/mastering.png" width="1200" height="760" loading="lazy" alt="The mixer, with a fader and meter for each track, the master, and the mastering styles Off, Balanced, Warm, Punchy and Bright &amp; Loud">
+      <figcaption><h3>Mix it, then master it.</h3><p>Every track gets a fader, pan and meter. Pick a mastering style for the whole song, and the limiter catches the peaks so the export never clips.</p></figcaption>
+    </figure>
+    <figure class="tour-item flip">
       <img src="/img/beats.png" width="1200" height="760" loading="lazy" alt="The arrangement with keys, drums and voice tracks and a drum clip">
       <figcaption><h3>Lay out the song.</h3><p>Each instrument and voice gets its own lane. Drag clips to move them, pull an edge to stretch, double-click to open the notes.</p></figcaption>
     </figure>
+  </section>
+
+
+  <section id="compare" class="wrap compare">
+    <div class="packs-head">
+      <h2>The studio you'd pick if it ran on your computer.</h2>
+      <p>GarageBand only runs on Apple devices. BandLab lives in your browser and wants an account. Oxbeat gives you the same "just make music" start on any computer, and the songs stay yours.</p>
+    </div>
+    <div class="table-scroll">
+      <table class="table vs">
+        <thead><tr><th></th><th>Oxbeat</th><th>GarageBand</th><th>BandLab</th></tr></thead>
+        <tbody>
+          <tr><td>Runs on</td><td>Windows, macOS, Linux</td><td>macOS, iPhone, iPad</td><td>Web browser, phones</td></tr>
+          <tr><td>Price</td><td class="yes">Free</td><td class="yes">Free</td><td>Free, paid membership extras</td></tr>
+          <tr><td>Account needed</td><td class="yes">No</td><td class="yes">No</td><td>Yes</td></tr>
+          <tr><td>Works offline</td><td class="yes">Yes</td><td class="yes">Yes</td><td>Mostly online</td></tr>
+          <tr><td>Your projects live</td><td class="yes">In a folder on your computer</td><td>On your Mac or iCloud</td><td>In BandLab's cloud</td></tr>
+          <tr><td>Song starters and loops</td><td class="yes">Yes, written in your key</td><td class="yes">Yes</td><td class="yes">Yes</td></tr>
+          <tr><td>Chords for beginners</td><td class="yes">Smart chord pads</td><td class="yes">Smart instruments</td><td>Chord tools in some instruments</td></tr>
+          <tr><td>Vocal pitch correction</td><td class="yes">Yes</td><td class="yes">Yes</td><td class="yes">Yes</td></tr>
+          <tr><td>One-click mastering</td><td class="yes">Yes</td><td>Master effect presets</td><td class="yes">Yes</td></tr>
+          <tr><td>MIDI files in and out</td><td class="yes">Yes</td><td>Import only</td><td class="yes">Yes</td></tr>
+          <tr><td>Source code</td><td class="yes">Open (GPL)</td><td>Closed</td><td>Closed</td></tr>
+          <tr><td>Plug-ins (VST / AU)</td><td>Not yet</td><td class="yes">AU on Mac</td><td>No</td></tr>
+          <tr><td>Collaborate online</td><td>Not yet</td><td>No</td><td class="yes">Yes</td></tr>
+        </tbody>
+      </table>
+    </div>
+    <p class="packs-more vs-note">Compared with the free versions as we understand them in December 2026. Spotted something out of date? <a class="link" href="https://github.com/matthias-peterlini/Oxbeat/issues">Tell us</a>.</p>
   </section>
 
   <section class="band band-blue">
@@ -154,9 +216,22 @@
     <p class="packs-more"><a class="link" href="https://github.com/matthias-peterlini/Oxbeat-beats">All packs and their sources<span aria-hidden="true"> ↗</span></a></p>
   </section>
 
+
+  <section id="faq" class="wrap faq">
+    <h2>Questions</h2>
+    <div class="faq-list">
+      <details><summary>Is it really free?</summary><p>Yes. No trial, no ads, no account, no paid tier. Oxbeat is free software under the GPL, so it stays free.</p></details>
+      <details><summary>Do I need a keyboard or a microphone?</summary><p>No. The letters on your computer keyboard play notes, the number keys play chords, and the loop library and song starters write parts for you. Plug in a MIDI keyboard or a microphone whenever you like; Oxbeat finds them by itself.</p></details>
+      <details><summary>Can I release music I make with it?</summary><p>Yes. Your songs are yours. The loops are written by Oxbeat on your computer, so there's nothing to license, and every downloadable sound pack allows commercial use (some ask for a credit).</p></details>
+      <details><summary>Can I move a song from GarageBand or BandLab?</summary><p>Export the notes as a MIDI file there and use <b>Menu → Import MIDI</b> in Oxbeat; each part becomes a track. Audio can come across as WAV or MP3 files on a voice track.</p></details>
+      <details><summary>What happens if my computer crashes?</summary><p>Oxbeat writes a safety copy of your song every few seconds while you work. Next time you open it, it offers your song back.</p></details>
+      <details><summary>Will it run on my computer?</summary><p>Windows 10 or 11, macOS on Apple Silicon or Intel, and any recent Linux. It is light enough for an ordinary laptop.</p></details>
+    </div>
+  </section>
+
   <section id="download" class="band band-dark">
     <div class="wrap download">
-      <div class="dl-head"><img class="dl-icon" src="/img/icon.png?v=2" width="112" height="112" alt="The Oxbeat app icon"><h2>Download Oxbeat <span id="dl-version">0.2.2</span></h2></div>
+      <div class="dl-head"><img class="dl-icon" src="/img/icon.png?v=2" width="112" height="112" alt="The Oxbeat app icon"><h2>Download Oxbeat <span id="dl-version">0.3.0</span></h2></div>
       <ul class="downloads">
         <li data-os="windows"><span class="dl-os">Windows</span><span class="dl-what">Windows 10 and 11 · installer</span><a class="dl-get" href="https://github.com/matthias-peterlini/Oxbeat/releases/latest">Download <span class="dl-size"></span></a></li>
         <li data-os="mac-arm"><span class="dl-os">macOS</span><span class="dl-what">Apple Silicon (M1 and newer) · disk image</span><a class="dl-get" href="https://github.com/matthias-peterlini/Oxbeat/releases/latest">Download <span class="dl-size"></span></a></li>

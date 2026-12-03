@@ -199,3 +199,169 @@
     })
     .catch(() => {});
 })();
+
+// ---------- A drum machine with the app's grooves ----------
+(() => {
+  const gridEl = document.getElementById("beat-grid");
+  if (!gridEl) return;
+  // The same patterns as Oxbeat's loop library (src/music/loops.rs):
+  // x accent, o normal, - ghost, . rest.
+  const STYLES = {
+    "Pop":       { bpm: 110, swing: 0,    kick: "x.......x.x.....", snare: "....x.......x...", hat: "o.o.o.o.o.o.o.o.", open: "................" },
+    "Hip-Hop":   { bpm: 90,  swing: 0.45, kick: "x......o..x.....", snare: "....x.......x...", hat: "o.o.o.o.o.o.o.oo", open: "..............o." },
+    "Trap":      { bpm: 140, swing: 0,    kick: "x......x..x...x.", snare: "........x.......", hat: "ooooo.o.ooooo.oo", open: "......o........." },
+    "Lo-fi":     { bpm: 78,  swing: 0.6,  kick: "x.......x.o.....", snare: "....o.......o..-", hat: "o.ooo.ooo.ooo.oo", open: "................" },
+    "House":     { bpm: 124, swing: 0,    kick: "x...x...x...x...", snare: "....x.......x...", hat: "-.o--.o--.o--.o-", open: "..o...o...o...o." },
+    "Funk":      { bpm: 104, swing: 0.25, kick: "x..x..x...x..x..", snare: "....x..-.-..x..-", hat: "oooooooooooooooo", open: "..............o." },
+    "Reggaeton": { bpm: 95,  swing: 0,    kick: "x...x...x...x...", snare: "...x..x....x..x.", hat: "o.o.o.o.o.o.o.o.", open: "................" },
+  };
+  const LANES = [["kick", "Kick"], ["snare", "Snare"], ["hat", "Hi-hat"], ["open", "Open hat"]];
+  const VEL = { x: 1, o: 0.75, "-": 0.4 };
+  const steps = {};
+  const cells = {};
+  let style = "Pop", bpm = 110, swing = 0;
+
+  // Build the grid once.
+  for (const [lane, label] of LANES) {
+    const name = document.createElement("div");
+    name.className = "lane";
+    name.textContent = label;
+    gridEl.append(name);
+    cells[lane] = [];
+    for (let i = 0; i < 16; i++) {
+      const b = document.createElement("button");
+      b.className = "step" + (i % 4 === 0 ? " beat-start" : "");
+      b.setAttribute("aria-label", `${label}, step ${i + 1}`);
+      b.addEventListener("click", () => {
+        steps[lane][i] = steps[lane][i] ? 0 : 1;
+        paint(lane, i);
+        if (steps[lane][i]) hit(lane, steps[lane][i], audio().currentTime);
+      });
+      gridEl.append(b);
+      cells[lane].push(b);
+    }
+  }
+  function paint(lane, i) {
+    const v = steps[lane][i];
+    const c = cells[lane][i];
+    c.classList.toggle("on", v > 0);
+    c.classList.toggle("soft", v > 0 && v < 0.6);
+    c.setAttribute("aria-pressed", v > 0 ? "true" : "false");
+  }
+  function load(name) {
+    const s = STYLES[name];
+    style = name; swing = s.swing; setTempo(s.bpm);
+    for (const [lane] of LANES) {
+      steps[lane] = [...s[lane]].map((ch) => VEL[ch] || 0);
+      for (let i = 0; i < 16; i++) paint(lane, i);
+    }
+    stylesEl.querySelectorAll("button").forEach((b) => b.setAttribute("aria-pressed", b.textContent === name ? "true" : "false"));
+  }
+
+  const stylesEl = document.getElementById("beat-styles");
+  for (const name of Object.keys(STYLES)) {
+    const b = document.createElement("button");
+    b.textContent = name;
+    b.addEventListener("click", () => load(name));
+    stylesEl.append(b);
+  }
+  const tempoEl = document.getElementById("beat-tempo");
+  const bpmEl = document.getElementById("beat-bpm");
+  function setTempo(v) { bpm = Number(v); tempoEl.value = bpm; bpmEl.textContent = bpm; }
+  tempoEl.addEventListener("input", () => setTempo(tempoEl.value));
+
+  // ---- Sound: small synthesized kit, like the app's built-in Studio Kit ----
+  let ac = null, out = null, noise = null;
+  function audio() {
+    if (ac) return ac;
+    ac = new (window.AudioContext || window.webkitAudioContext)();
+    out = ac.createDynamicsCompressor();
+    const g = ac.createGain();
+    g.gain.value = 0.8;
+    out.connect(g).connect(ac.destination);
+    noise = ac.createBuffer(1, ac.sampleRate, ac.sampleRate);
+    const d = noise.getChannelData(0);
+    for (let i = 0; i < d.length; i++) d[i] = Math.random() * 2 - 1;
+    return ac;
+  }
+  function env(t, peak, decay) {
+    const g = ac.createGain();
+    g.gain.setValueAtTime(0.0001, t);
+    g.gain.exponentialRampToValueAtTime(peak, t + 0.002);
+    g.gain.exponentialRampToValueAtTime(0.0001, t + decay);
+    g.connect(out);
+    return g;
+  }
+  function noiseHit(t, peak, decay, type, freq) {
+    const src = ac.createBufferSource();
+    src.buffer = noise;
+    const f = ac.createBiquadFilter();
+    f.type = type; f.frequency.value = freq;
+    src.connect(f).connect(env(t, peak, decay));
+    src.start(t); src.stop(t + decay + 0.05);
+  }
+  function hit(lane, v, t) {
+    if (lane === "kick") {
+      const o = ac.createOscillator();
+      o.frequency.setValueAtTime(150, t);
+      o.frequency.exponentialRampToValueAtTime(45, t + 0.12);
+      o.connect(env(t, 0.9 * v, 0.35));
+      o.start(t); o.stop(t + 0.4);
+    } else if (lane === "snare") {
+      const o = ac.createOscillator();
+      o.type = "triangle";
+      o.frequency.setValueAtTime(220, t);
+      o.connect(env(t, 0.25 * v, 0.1));
+      o.start(t); o.stop(t + 0.15);
+      noiseHit(t, 0.5 * v, 0.18, "highpass", 1200);
+    } else if (lane === "hat") {
+      noiseHit(t, 0.22 * v, 0.045, "highpass", 7000);
+    } else {
+      noiseHit(t, 0.2 * v, 0.3, "highpass", 6000);
+    }
+  }
+
+  // ---- Clock: schedule a little ahead so timing stays tight ----
+  const playBtn = document.getElementById("beat-play");
+  let timer = null, next = 0, step = 0, lit = -1;
+  const queue = [];
+  function schedule() {
+    const sixteenth = 60 / bpm / 4;
+    while (next < ac.currentTime + 0.12) {
+      const late = step % 2 === 1 ? swing * sixteenth / 3 : 0;
+      for (const [lane] of LANES) {
+        const v = steps[lane][step];
+        // Open hat chokes the closed one, as on a real kit.
+        if (v && !(lane === "hat" && steps.open[step])) hit(lane, v, next + late);
+      }
+      queue.push([step, next + late]);
+      next += sixteenth;
+      step = (step + 1) % 16;
+    }
+    while (queue.length && queue[0][1] <= ac.currentTime) {
+      const [s] = queue.shift();
+      if (lit >= 0) LANES.forEach(([l]) => cells[l][lit].classList.remove("now"));
+      LANES.forEach(([l]) => cells[l][s].classList.add("now"));
+      lit = s;
+    }
+  }
+  function stop() {
+    clearInterval(timer); timer = null;
+    if (lit >= 0) LANES.forEach(([l]) => cells[l][lit].classList.remove("now"));
+    lit = -1; queue.length = 0;
+    playBtn.setAttribute("aria-pressed", "false");
+    playBtn.querySelector(".sr").textContent = "Play";
+  }
+  playBtn.addEventListener("click", () => {
+    if (timer) return stop();
+    audio();
+    if (ac.state === "suspended") ac.resume();
+    step = 0; next = ac.currentTime + 0.05;
+    timer = setInterval(schedule, 25);
+    playBtn.setAttribute("aria-pressed", "true");
+    playBtn.querySelector(".sr").textContent = "Stop";
+  });
+  document.addEventListener("visibilitychange", () => { if (document.hidden && timer) stop(); });
+
+  load(style);
+})();

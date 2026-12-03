@@ -29,6 +29,9 @@ track that already makes sound.
 
 | | |
 |---|---|
+| **Start** | Pick a style (pop, hip-hop, trap, lo-fi, house, rock, funk, reggaeton) and get eight bars of drums, bass, chords and a tune to build on. |
+| **Loops** | Beats, fills, bass lines, chords, arpeggios and melodies, written on the spot in your song's key and tempo. |
+| **Chords** | Smart chords: seven pads (or keys `1`–`7`) for the chords of the song's key. Change the key and your notes move with it. |
 | **Play** | Plug in a MIDI keyboard and it just works, or play from the computer keyboard or the on-screen keys and drum pads. |
 | **Sounds** | Built-in synths and drum kits, plus a sound browser that loads SoundFont (SF2), SFZ and plain audio files. |
 | **Sound packs** | Download free pianos, drums, saxophones, flutes and a full General MIDI set from inside the app. |
@@ -36,11 +39,20 @@ track that already makes sound.
 | **Edit** | Move, stretch, split and duplicate clips. Draw and fix notes in a piano roll, or program beats on a drum grid. Quantize in one click. |
 | **Effects** | Reverb, delay, EQ, compressor, distortion, chorus, noise gate, de-esser and pitch correction, with one-click vocal presets. |
 | **Mix** | A mixer with faders, pan and meters for every track, and a master limiter so a loud song never distorts. |
+| **Master** | One-click mastering styles: Balanced, Warm, Punchy, Bright & Loud. |
 | **Stay in time** | Metronome, count-in before recording, and a loop range for practising a section. |
-| **Share** | Export your song as MP3 or WAV. |
-| **Relax** | Undo and redo everything. |
+| **Share** | Export your song as MP3 or WAV, or its notes as a MIDI file. Import MIDI files from other apps. |
+| **Relax** | Undo and redo everything. A safety copy is kept as you work and offered back after a crash. |
 
 <table>
+<tr>
+<td><img src="docs/screenshots/starters.png" alt="New Song with style starters"><br><sub>Start a song from a style</sub></td>
+<td><img src="docs/screenshots/loops.png" alt="The loop library"><br><sub>Loops in your song's key</sub></td>
+</tr>
+<tr>
+<td><img src="docs/screenshots/chords.png" alt="Smart chord pads"><br><sub>Smart chords</sub></td>
+<td><img src="docs/screenshots/mastering.png" alt="Mixer with mastering styles"><br><sub>Mixer and mastering</sub></td>
+</tr>
 <tr>
 <td><img src="docs/screenshots/effects.png" alt="Effects with knobs"><br><sub>Effects: sound flows left to right</sub></td>
 <td><img src="docs/screenshots/mixer.png" alt="The mixer"><br><sub>Mixer and master</sub></td>
@@ -75,15 +87,20 @@ before the first launch ("More info → Run anyway" on Windows; right-click → 
 | `Enter` | Back to the start |
 | `A` – `K`, `W` `E` `T` `Y` `U` | Play notes (or drum pads) |
 | `Z` / `X` | Octave down / up |
+| `1` – `7` | Play chords (with Smart Chords on) |
 | `Ctrl+Z` / `Ctrl+Shift+Z` | Undo / redo |
+| `Ctrl+C` / `Ctrl+V` | Copy the selected clip / paste it on the selected track at the playhead |
 | `Ctrl+D` | Duplicate the selected clip |
 | `Ctrl+T` | Split the selected clip at the playhead |
 | `Delete` | Delete the selected note or clip |
-| `Ctrl+S` / `Ctrl+O` / `Ctrl+N` | Save / open / new project |
+| `Ctrl+S` / `Ctrl+O` / `Ctrl+N` | Save / open / new song |
+| `Ctrl` + scroll | Zoom the arrangement in and out |
 | `Ctrl+E` | Export the song |
 
 On macOS use `Cmd` where this says `Ctrl`. Hold `Shift` while dragging a clip for finer
 steps; double-click a clip to edit its notes, or an empty lane to start a new one.
+Right-click a track to rename, duplicate, move or delete it, and click the key in the
+display to change it.
 
 ## Sound packs
 
