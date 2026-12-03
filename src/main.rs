@@ -4,6 +4,7 @@ mod audio;
 mod engine;
 mod export;
 mod midi;
+mod music;
 mod project;
 mod sounds;
 mod ui;

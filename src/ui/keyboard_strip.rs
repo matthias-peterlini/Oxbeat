@@ -14,6 +14,122 @@ const MOUSE_VELOCITY: u8 = 100;
 const WHITE_KEY: Color32 = Color32::from_rgb(0xec, 0xed, 0xf0);
 const BLACK_KEY: Color32 = Color32::from_rgb(0x1a, 0x1b, 0x1f);
 
+/// Computer-key "pitches" at and above this stand for chord pads 1 to 7.
+pub const CHORD_KEY_BASE: u8 = 200;
+
+/// Smart chords: one pad per chord of the song's key, like a guitar chord strip.
+#[derive(Default)]
+pub struct Chords {
+    /// Show chord pads instead of the piano keys.
+    pub on: bool,
+    /// Play four-note (seventh) chords.
+    pub sevenths: bool,
+    /// Pads being held: (scale degree, the notes it started).
+    held: Vec<(usize, Vec<u8>)>,
+}
+
+impl Chords {
+    /// The notes pad `degree` plays: a bass note, then the chord above it.
+    pub fn notes(&self, studio: &Studio, degree: usize, octave: i8) -> Vec<u8> {
+        let key = studio.key();
+        let shift = (octave as i32 - 4) * 12;
+        let chord = key.chord(degree, self.sevenths);
+        std::iter::once(chord[0] as i32 - 12)
+            .chain(chord.iter().map(|p| *p as i32))
+            .map(|p| (p + shift).clamp(0, 127) as u8)
+            .collect()
+    }
+
+    pub fn press(&mut self, studio: &Studio, degree: usize, octave: i8) {
+        if self.held.iter().any(|(d, _)| *d == degree) {
+            return;
+        }
+        let notes = self.notes(studio, degree, octave);
+        for (i, p) in notes.iter().enumerate() {
+            studio.shared.note_on(*p, if i == 0 { 92 } else { 84 });
+        }
+        self.held.push((degree, notes));
+    }
+
+    pub fn release(&mut self, studio: &Studio, degree: usize) {
+        while let Some(i) = self.held.iter().position(|(d, _)| *d == degree) {
+            let (_, notes) = self.held.remove(i);
+            for p in notes {
+                studio.shared.note_off(p);
+            }
+        }
+    }
+
+    fn is_held(&self, degree: usize) -> bool {
+        self.held.iter().any(|(d, _)| *d == degree)
+    }
+}
+
+/// Seven chord pads in the song's key. The mouse holds one at a time.
+fn chord_pads(ui: &mut Ui, studio: &Studio, chords: &mut Chords, octave: i8) {
+    let key = studio.key();
+    let width = ui.available_width();
+    let (rect, resp) = ui.allocate_exact_size(vec2(width, KEY_HEIGHT), Sense::click_and_drag());
+    let gap = 6.0;
+    let w = (width - gap * 6.0) / 7.0;
+    let painter = ui.painter_at(rect);
+    let mut hit = None;
+    for degree in 0..7 {
+        let r = Rect::from_min_size(
+            pos2(rect.left() + degree as f32 * (w + gap), rect.top()),
+            vec2(w, KEY_HEIGHT),
+        );
+        let lit = chords.is_held(degree);
+        let hover = resp.hover_pos().is_some_and(|p| r.contains(p));
+        let fill = if lit {
+            ACCENT
+        } else if hover {
+            theme::SURFACE_3
+        } else {
+            theme::SURFACE_2
+        };
+        painter.rect_filled(r, 8, fill);
+        painter.text(
+            r.center() - vec2(0.0, 10.0),
+            Align2::CENTER_CENTER,
+            key.chord_name(degree, chords.sevenths),
+            bold(16.0),
+            TEXT,
+        );
+        painter.text(
+            r.center() + vec2(0.0, 12.0),
+            Align2::CENTER_CENTER,
+            key.numeral(degree),
+            font(11.0),
+            if lit { TEXT } else { TEXT_DIM },
+        );
+        painter.text(
+            r.center_bottom() - vec2(0.0, 10.0),
+            Align2::CENTER_CENTER,
+            (degree + 1).to_string(),
+            font(10.0),
+            if lit { TEXT } else { TEXT_FAINT },
+        );
+        if resp.is_pointer_button_down_on()
+            && resp.interact_pointer_pos().is_some_and(|p| r.contains(p))
+        {
+            hit = Some(degree);
+        }
+    }
+    // The mouse plays one pad at a time; number keys can hold several.
+    let mouse = ui.scope_id().with("chord-mouse");
+    let before: Option<usize> = ui.data(|d| d.get_temp(mouse));
+    if before != hit {
+        if let Some(d) = before {
+            chords.release(studio, d);
+        }
+        if let Some(d) = hit {
+            chords.press(studio, d, octave);
+        }
+        ui.data_mut(|d| d.insert_temp(mouse, hit));
+    }
+}
+
 fn is_black(semitone: u8) -> bool {
     matches!(semitone % 12, 1 | 3 | 6 | 8 | 10)
 }
@@ -24,6 +140,7 @@ pub fn show(
     octave: &mut i8,
     mouse_note: &mut Option<u8>,
     keyboards: &[String],
+    chords: &mut Chords,
 ) {
     let track = studio.project.track(studio.selected());
     let name = track.map_or("No track selected".to_string(), |t| t.name.clone());
@@ -47,6 +164,8 @@ pub fn show(
         if keyboards.is_empty() {
             let hint = if drums {
                 "Computer keyboard: A – K and W E T Y play the pads"
+            } else if chords.on {
+                "Computer keyboard: 1 – 7 play the chords, Z / X change octave"
             } else {
                 "Computer keyboard: A – K play notes, Z / X change octave"
             };
@@ -62,6 +181,29 @@ pub fn show(
         }
         ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
             ui.spacing_mut().item_spacing.x = 2.0;
+            let chip = |ui: &mut Ui, on: bool, label: &str| {
+                ui.add(
+                    egui::Button::selectable(on, egui::RichText::new(label).font(font(12.0)))
+                        .min_size(vec2(0.0, 22.0)),
+                )
+            };
+            if chords.on
+                && chip(ui, chords.sevenths, "7th")
+                    .on_hover_text("Richer four-note chords")
+                    .clicked()
+            {
+                chords.sevenths = !chords.sevenths;
+            }
+            if chip(ui, chords.on, "Smart Chords")
+                .on_hover_text("One pad per chord of the song's key (keys 1 – 7)")
+                .clicked()
+            {
+                chords.on = !chords.on;
+                for d in 0..7 {
+                    chords.release(studio, d);
+                }
+            }
+            ui.add_space(10.0);
             if theme::icon_button(ui, icons::CHEVRON_RIGHT, 26.0, false)
                 .on_hover_text("Octave up  (X)")
                 .clicked()
@@ -85,6 +227,10 @@ pub fn show(
     ui.add_space(6.0);
     if drums {
         drum_pads(ui, studio, mouse_note);
+        return;
+    }
+    if chords.on {
+        chord_pads(ui, studio, chords, *octave);
         return;
     }
 

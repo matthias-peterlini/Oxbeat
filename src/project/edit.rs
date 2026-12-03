@@ -135,6 +135,84 @@ impl Project {
         Some(id)
     }
 
+    /// Put a copy of `clip` on `track`, starting at `start_beat`. Note clips only go on
+    /// note tracks and audio clips on voice tracks. Returns the copy's id.
+    pub fn paste_clip(&mut self, track: u64, clip: &Clip, start_beat: f64) -> Option<u64> {
+        let id = self.new_id();
+        let t = self.track_mut(track)?;
+        if t.is_audio() != clip.is_audio() {
+            return None;
+        }
+        t.clips.push(Clip {
+            id,
+            start_beat: start_beat.max(0.0),
+            ..clip.clone()
+        });
+        Some(id)
+    }
+
+    /// The first bar at or after `from` where `length` beats on `track` are free.
+    pub fn free_bar(&self, track: u64, from: f64, length: f64) -> f64 {
+        let mut start = (from.max(0.0) / 4.0).floor() * 4.0;
+        let Some(t) = self.track(track) else {
+            return start;
+        };
+        // Each clip in the way pushes the start past it; a few rounds settle it.
+        for _ in 0..=t.clips.len() {
+            let blocker = t
+                .clips
+                .iter()
+                .filter(|c| c.start_beat < start + length - 1e-9 && c.end_beat() > start + 1e-9)
+                .map(|c| c.end_beat())
+                .fold(None, |m: Option<f64>, e| Some(m.map_or(e, |m| m.max(e))));
+            match blocker {
+                Some(end) => start = (end / 4.0).ceil() * 4.0,
+                None => break,
+            }
+        }
+        start
+    }
+
+    /// Copy a track (sound, mix, effects and clips) to right below itself.
+    pub fn duplicate_track(&mut self, id: u64) -> Option<u64> {
+        let index = self.tracks.iter().position(|t| t.id == id)?;
+        let mut copy = self.tracks[index].clone();
+        copy.id = self.new_id();
+        for c in &mut copy.clips {
+            c.id = self.new_id();
+        }
+        copy.name = format!("{} copy", copy.name);
+        copy.solo = false;
+        let new_id = copy.id;
+        self.tracks.insert(index + 1, copy);
+        Some(new_id)
+    }
+
+    /// Move a track up (`-1`) or down (`1`) in the list.
+    pub fn move_track(&mut self, id: u64, by: i32) -> bool {
+        let Some(i) = self.tracks.iter().position(|t| t.id == id) else {
+            return false;
+        };
+        let j = i as i32 + by;
+        if j < 0 || j as usize >= self.tracks.len() {
+            return false;
+        }
+        self.tracks.swap(i, j as usize);
+        true
+    }
+
+    /// Shift every note on instrument tracks by `semitones` (drums stay put).
+    pub fn transpose(&mut self, semitones: i32) {
+        if semitones == 0 {
+            return;
+        }
+        for t in self.tracks.iter_mut().filter(|t| !t.is_drums()) {
+            for n in t.clips.iter_mut().flat_map(|c| &mut c.notes) {
+                n.pitch = (n.pitch as i32 + semitones).clamp(0, 127) as u8;
+            }
+        }
+    }
+
     /// Change the tempo. Recordings keep their real length, so audio clips cover a
     /// different number of beats afterwards.
     pub fn set_tempo(&mut self, bpm: f64) {
@@ -172,6 +250,50 @@ mod tests {
         p.clip_mut(clip).unwrap().notes =
             vec![note(60, 0.0, 1.0), note(62, 3.5, 2.0), note(64, 6.1, 1.0)];
         (p, track, clip)
+    }
+
+    #[test]
+    fn paste_respects_track_kinds() {
+        let (mut p, track, clip) = song();
+        let c = p.clip(clip).unwrap().1.clone();
+        let copy = p.paste_clip(track, &c, 20.0).unwrap();
+        assert_eq!(p.clip(copy).unwrap().1.start_beat, 20.0);
+        assert_eq!(p.clip(copy).unwrap().1.notes, c.notes);
+        let voice = p.add_voice_track();
+        assert!(p.paste_clip(voice, &c, 0.0).is_none());
+    }
+
+    #[test]
+    fn free_bar_skips_clips_in_the_way() {
+        let (p, track, _) = song(); // clip on beats 4..12
+        assert_eq!(p.free_bar(track, 0.0, 4.0), 0.0);
+        assert_eq!(p.free_bar(track, 0.0, 8.0), 12.0);
+        assert_eq!(p.free_bar(track, 5.0, 4.0), 12.0);
+        assert_eq!(p.free_bar(track, 13.0, 4.0), 12.0);
+    }
+
+    #[test]
+    fn duplicate_and_move_tracks() {
+        let (mut p, track, _) = song();
+        let other = p.add_drums_track("808 Kit");
+        let copy = p.duplicate_track(track).unwrap();
+        assert_eq!(p.tracks[1].id, copy);
+        assert_eq!(p.tracks[1].clips.len(), 1);
+        assert_ne!(p.tracks[1].clips[0].id, p.tracks[0].clips[0].id);
+        assert!(p.move_track(other, -1));
+        assert_eq!(p.tracks[1].id, other);
+        assert!(!p.move_track(p.tracks[0].id, -1));
+    }
+
+    #[test]
+    fn transpose_leaves_drums_alone() {
+        let (mut p, track, _) = song();
+        let d = p.add_drums_track("Studio Kit");
+        let dc = p.add_empty_clip(d, 0.0, 4.0).unwrap();
+        p.clip_mut(dc).unwrap().notes = vec![note(36, 0.0, 0.25)];
+        p.transpose(-2);
+        assert_eq!(p.track(track).unwrap().clips[0].notes[0].pitch, 58);
+        assert_eq!(p.clip(dc).unwrap().1.notes[0].pitch, 36);
     }
 
     #[test]

@@ -142,6 +142,8 @@ pub struct Studio {
     starter_upgrade_waiting: bool,
     /// The clip picked in the arrangement, if any.
     pub selected_clip: Option<u64>,
+    /// A clip copied with Ctrl+C, ready to paste.
+    clipboard: Option<Clip>,
     /// Click on every beat while playing.
     pub metronome: bool,
     /// Count one bar in before recording.
@@ -175,6 +177,8 @@ pub struct Studio {
     pub master_level: [f32; 2],
     /// Kinds of effect in the chain the engine has for each track.
     fx_sent: HashMap<u64, Vec<EffectKind>>,
+    /// Kinds of mastering effect the engine has.
+    master_fx_sent: Vec<EffectKind>,
     /// Sound id each track's engine instrument was built (or is being built) from.
     loaded: HashMap<u64, String>,
     /// Tracks waiting for a file or pack instrument from the loader -> its sound id.
@@ -205,6 +209,7 @@ impl Studio {
             on_disk: false,
             starter_upgrade_waiting: false,
             selected_clip: None,
+            clipboard: None,
             metronome: false,
             count_in: false,
             loop_on: false,
@@ -232,6 +237,7 @@ impl Studio {
             track_levels: Vec::new(),
             master_level: [0.0; 2],
             fx_sent: HashMap::new(),
+            master_fx_sent: Vec::new(),
             loaded: HashMap::new(),
             loading: HashMap::new(),
             loader: Loader::sounds(),
@@ -536,6 +542,15 @@ impl Studio {
             });
             self.fx_sent.insert(t.id, kinds);
         }
+        let kinds = Chain::kinds(&self.project.master_effects);
+        if kinds != self.master_fx_sent {
+            self.shared
+                .send(EngineCommand::SetMasterEffects(Box::new(Chain::build(
+                    &self.project.master_effects,
+                    self.sample_rate,
+                ))));
+            self.master_fx_sent = kinds;
+        }
     }
 
     /// Give the engine the audio of new clips, take back removed ones, and keep audio
@@ -611,6 +626,7 @@ impl Studio {
         self.sample_rate = sr;
         self.loaded.clear();
         self.fx_sent.clear();
+        self.master_fx_sent.clear();
         self.sync();
     }
 
@@ -705,6 +721,7 @@ impl Studio {
         self.pending.clear();
         self.loaded.clear();
         self.fx_sent.clear();
+        self.master_fx_sent.clear();
         self.loaded_audio.clear();
         self.input_name = None;
         self.sync();
@@ -914,6 +931,111 @@ impl Studio {
         }
         self.shared.send(EngineCommand::Locate(beat.max(0.0)));
         self.position = beat.max(0.0);
+    }
+}
+
+impl Studio {
+    pub fn copy_selected_clip(&mut self) {
+        self.clipboard = self
+            .selected_clip
+            .and_then(|c| self.project.clip(c))
+            .map(|(_, c)| c.clone());
+    }
+
+    pub fn has_clipboard(&self) -> bool {
+        self.clipboard.is_some()
+    }
+
+    /// Paste the copied clip on the selected track at the playhead.
+    pub fn paste(&mut self) -> Result<(), String> {
+        let Some(clip) = self.clipboard.clone() else {
+            return Ok(());
+        };
+        let at = (self.position * 4.0).floor() / 4.0;
+        match self.project.paste_clip(self.selected(), &clip, at) {
+            Some(id) => {
+                self.selected_clip = Some(id);
+                self.sync();
+                Ok(())
+            }
+            None if clip.is_audio() => {
+                Err("Recordings can only be pasted on a voice track.".into())
+            }
+            None => Err(
+                "Notes can't be pasted on a voice track. Pick an instrument or drum track first."
+                    .into(),
+            ),
+        }
+    }
+
+    /// The song's key, as music theory understands it.
+    pub fn key(&self) -> crate::music::Key {
+        crate::music::Key::parse(&self.project.key)
+    }
+
+    /// Change the key; with `move_notes`, played notes follow by the smallest step.
+    pub fn set_key(&mut self, key: crate::music::Key, move_notes: bool) {
+        if move_notes {
+            let shift = (key.root as i32 - self.key().root as i32).rem_euclid(12);
+            self.shared.release_all();
+            self.project
+                .transpose(if shift > 6 { shift - 12 } else { shift });
+        }
+        self.project.key = key.name();
+        self.sync();
+    }
+
+    /// Put a loop at the playhead: on the selected track when it fits, otherwise on a
+    /// new track with a sound that suits it. Returns the new clip.
+    pub fn add_loop(&mut self, l: crate::music::loops::Loop, essentials: bool) -> Option<u64> {
+        if self.recording {
+            return None;
+        }
+        let drums = l.part.is_drums();
+        let fits = |t: &crate::project::Track| !t.is_audio() && t.is_drums() == drums;
+        let track = match self.project.track(self.selected()) {
+            Some(t) if fits(t) => t.id,
+            _ => {
+                if drums {
+                    self.project
+                        .add_drums_track(crate::sounds::default_kit(essentials))
+                } else {
+                    let (name, sound) = crate::music::starter::sound(l.genre, l.part, essentials);
+                    self.project.add_track(
+                        name,
+                        TrackKind::Instrument {
+                            preset: sound.to_string(),
+                        },
+                    )
+                }
+            }
+        };
+        let start = self
+            .project
+            .free_bar(track, self.position, l.length_beats());
+        let clip = Clip {
+            start_beat: start,
+            length_beats: l.length_beats(),
+            notes: l.notes(self.key()),
+            ..Clip::default()
+        };
+        let id = self.project.paste_clip(track, &clip, start)?;
+        self.sync();
+        self.select_clip(id);
+        Some(id)
+    }
+
+    pub fn duplicate_track(&mut self, track: u64) {
+        if let Some(id) = self.project.duplicate_track(track) {
+            self.sync();
+            self.select(id);
+        }
+    }
+
+    pub fn move_track(&mut self, track: u64, by: i32) {
+        if self.project.move_track(track, by) {
+            self.sync();
+        }
     }
 }
 
@@ -1354,5 +1476,68 @@ mod voice_tests {
         let (ui, _end) = link();
         let mut s = Studio::new(Studio::starter_project(false), ui);
         assert!(s.import_audio(Path::new("nope.wav")).is_err());
+    }
+
+    #[test]
+    fn loops_land_on_a_fitting_track_without_overlapping() {
+        use crate::music::loops::{Genre, Loop, Part};
+        let (ui, _end) = link();
+        let mut s = Studio::new(Studio::starter_project(false), ui);
+        let keys = s.selected();
+        let beat = Loop {
+            genre: Genre::House,
+            part: Part::Beat,
+        };
+        let first = s.add_loop(beat, false).unwrap();
+        // Keys can't hold a drum loop: a drums track appears and is picked.
+        let drums = s.project.clip(first).unwrap().0.id;
+        assert_ne!(drums, keys);
+        assert!(s.project.track(drums).unwrap().is_drums());
+        assert_eq!(s.selected(), drums);
+        let second = s.add_loop(beat, false).unwrap();
+        assert_eq!(s.project.clip(second).unwrap().1.start_beat, 16.0);
+
+        s.select(keys);
+        let chords = s
+            .add_loop(
+                Loop {
+                    genre: Genre::Pop,
+                    part: Part::Chords,
+                },
+                false,
+            )
+            .unwrap();
+        assert_eq!(s.project.clip(chords).unwrap().0.id, keys);
+    }
+
+    #[test]
+    fn copy_paste_and_key_change() {
+        let (ui, _end) = link();
+        let mut s = Studio::new(Studio::starter_project(false), ui);
+        let t = s.selected();
+        let c = s.project.add_empty_clip(t, 0.0, 4.0).unwrap();
+        s.project.clip_mut(c).unwrap().notes.push(Note {
+            pitch: 60,
+            velocity: 100,
+            start_beat: 0.0,
+            length_beats: 1.0,
+        });
+        s.sync();
+        s.select_clip(c);
+        s.copy_selected_clip();
+        s.position = 8.3;
+        s.paste().unwrap();
+        let pasted = s.selected_clip.unwrap();
+        assert_ne!(pasted, c);
+        assert_eq!(s.project.clip(pasted).unwrap().1.start_beat, 8.25);
+
+        // C to A: the notes go down three semitones, the shorter way round.
+        s.set_key(crate::music::Key::parse("A major"), true);
+        assert_eq!(s.project.key, "A major");
+        assert_eq!(s.project.clip(c).unwrap().1.notes[0].pitch, 57);
+        let voice = s.project.add_voice_track();
+        s.sync();
+        s.select(voice);
+        assert!(s.paste().is_err());
     }
 }

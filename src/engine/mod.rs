@@ -62,6 +62,8 @@ pub struct Engine {
     audio: Vec<(u64, Arc<SampleData>)>,
     /// Effect chains, by track id.
     fx: Vec<(u64, Box<Chain>)>,
+    /// Mastering effects on the whole mix, before the limiter.
+    master_fx: Box<Chain>,
     limiter: Limiter,
     metronome: bool,
     click: metronome::Click,
@@ -76,6 +78,8 @@ pub struct Engine {
     recording: Option<Recording>,
     scratch: [f32; CHUNK],
     scratch_r: [f32; CHUNK],
+    mix_l: [f32; CHUNK],
+    mix_r: [f32; CHUNK],
     input_buf: [f32; CHUNK],
     since_position: u32,
 }
@@ -94,6 +98,7 @@ impl Engine {
             tracks: Vec::with_capacity(MAX_TRACKS),
             audio: Vec::with_capacity(MAX_AUDIO_CLIPS),
             fx: Vec::with_capacity(MAX_TRACKS),
+            master_fx: Box::new(Chain::build(&[], sample_rate)),
             limiter: Limiter::new(sample_rate as f32),
             metronome: false,
             click: metronome::Click::new(sample_rate),
@@ -106,6 +111,8 @@ impl Engine {
             recording: None,
             scratch: [0.0; CHUNK],
             scratch_r: [0.0; CHUNK],
+            mix_l: [0.0; CHUNK],
+            mix_r: [0.0; CHUNK],
             input_buf: [0.0; CHUNK],
             since_position: 0,
         }
@@ -139,6 +146,7 @@ impl Engine {
                 chain.configure(&t.effects);
             }
         }
+        self.master_fx.configure(&p.master_effects);
         let sr = self.sample_rate;
         for track in &p.tracks {
             let Some(sound) = track.sound() else {
@@ -303,6 +311,11 @@ impl Engine {
             }
             EngineCommand::SetAudio { clip, data } => self.set_audio(clip, data),
             EngineCommand::SetEffects { track, chain } => self.set_effects(track, chain),
+            EngineCommand::SetMasterEffects(mut chain) => {
+                chain.configure(&self.project.master_effects);
+                let old = std::mem::replace(&mut self.master_fx, chain);
+                self.send(EngineEvent::RetiredEffects(old));
+            }
             EngineCommand::SetInput(input) => {
                 if let Some(old) = std::mem::replace(&mut self.input, input) {
                     self.send(EngineEvent::RetiredInput(old));
@@ -475,6 +488,8 @@ impl Engine {
         let sr = self.sample_rate;
 
         self.pull_input(n);
+        self.mix_l[..n].fill(0.0);
+        self.mix_r[..n].fill(0.0);
         if self.playing
             && let Some(rec) = &self.recording
             && rec.audio
@@ -542,17 +557,25 @@ impl Engine {
             let angle = (track.pan.clamp(-1.0, 1.0) + 1.0) * std::f32::consts::FRAC_PI_4;
             let (l, r) = (angle.cos() * track.volume, angle.sin() * track.volume);
             let mut loudest = 0.0f32;
-            for (i, (sl, sr)) in scratch.iter().zip(scratch_r.iter()).enumerate() {
-                loudest = loudest.max((sl * l).abs()).max((sr * r).abs());
-                let frame = &mut out[i * channels..(i + 1) * channels];
-                if channels == 1 {
-                    frame[0] += (sl * l + sr * r) * 0.5;
-                } else {
-                    frame[0] += sl * l;
-                    frame[1] += sr * r;
-                }
+            for i in 0..n {
+                let (a, b) = (scratch[i] * l, scratch_r[i] * r);
+                loudest = loudest.max(a.abs()).max(b.abs());
+                self.mix_l[i] += a;
+                self.mix_r[i] += b;
             }
             self.meters.raise_track(index, loudest);
+        }
+
+        // Mastering, then into the output.
+        self.master_fx
+            .process(&mut self.mix_l[..n], &mut self.mix_r[..n]);
+        for (i, frame) in out.chunks_exact_mut(channels).enumerate().take(n) {
+            if channels == 1 {
+                frame[0] += (self.mix_l[i] + self.mix_r[i]) * 0.5;
+            } else {
+                frame[0] += self.mix_l[i];
+                frame[1] += self.mix_r[i];
+            }
         }
 
         // Master: volume, then a limiter so a busy mix never clips.

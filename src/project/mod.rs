@@ -3,6 +3,7 @@
 pub mod edit;
 pub mod effects;
 pub mod io;
+pub mod midi_file;
 
 use serde::{Deserialize, Serialize};
 
@@ -19,6 +20,9 @@ pub struct Project {
     /// Overall loudness, 0.0..=1.5.
     #[serde(default = "full_volume")]
     pub master_volume: f32,
+    /// Mastering effects on the whole song, before the final limiter.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub master_effects: Vec<effects::Effect>,
     #[serde(default)]
     next_id: u64,
 }
@@ -32,6 +36,7 @@ impl Default for Project {
             key: "C major".into(),
             tracks: Vec::new(),
             master_volume: 1.0,
+            master_effects: Vec::new(),
             next_id: 1,
         }
     }
@@ -132,6 +137,16 @@ pub struct Note {
 }
 
 impl Project {
+    /// An empty song with a name, tempo and key.
+    pub fn new(name: &str, tempo_bpm: f64, key: &str) -> Project {
+        Project {
+            name: name.to_string(),
+            tempo_bpm,
+            key: key.to_string(),
+            ..Project::default()
+        }
+    }
+
     /// Returns a fresh id, unique within this project.
     pub fn new_id(&mut self) -> u64 {
         let max_used = self

@@ -71,6 +71,15 @@ pub fn render(
         &mut engine,
         EngineCommand::SetProject(Arc::new(project.clone())),
     )?;
+    if !project.master_effects.is_empty() {
+        send(
+            &mut engine,
+            EngineCommand::SetMasterEffects(Box::new(Chain::build(
+                &project.master_effects,
+                sample_rate,
+            ))),
+        )?;
+    }
     for track in &project.tracks {
         if let Some(sound) = track.sound() {
             let instrument = crate::sounds::load(sound, sample_rate)

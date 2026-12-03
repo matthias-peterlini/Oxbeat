@@ -34,6 +34,9 @@ pub enum EngineCommand {
         track: u64,
         chain: Box<Chain>,
     },
+    /// Replace the mastering effects on the whole mix (built for the project's
+    /// `master_effects`).
+    SetMasterEffects(Box<Chain>),
     /// Microphone samples (mono, at the engine's sample rate), or `None` when the
     /// microphone is closed.
     SetInput(Option<rtrb::Consumer<f32>>),

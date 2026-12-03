@@ -11,6 +11,7 @@ use super::theme::{
 use crate::project::Track;
 
 const STRIP_WIDTH: f32 = 78.0;
+const MASTERING_WIDTH: f32 = 150.0;
 const FADER_HEIGHT: f32 = 96.0;
 const MAX_VOLUME: f32 = 1.5;
 const DEFAULT_VOLUME: f32 = 0.8;
@@ -223,7 +224,8 @@ pub fn show(ui: &mut Ui, studio: &mut Studio) {
     ui.horizontal_top(|ui| {
         ui.spacing_mut().item_spacing.x = 6.0;
         // The master stays put on the right; tracks scroll beside it.
-        let tracks_width = (ui.available_width() - STRIP_WIDTH - 14.0).max(STRIP_WIDTH);
+        let tracks_width =
+            (ui.available_width() - STRIP_WIDTH - MASTERING_WIDTH - 28.0).max(STRIP_WIDTH);
         ui.allocate_ui(vec2(tracks_width, 0.0), |ui| {
             egui::ScrollArea::horizontal()
                 .auto_shrink([false, true])
@@ -253,6 +255,8 @@ pub fn show(ui: &mut Ui, studio: &mut Studio) {
         });
         theme::vsep(ui, FADER_HEIGHT + 96.0);
         changed |= master_strip(ui, &mut studio.project.master_volume, studio.master_level);
+        theme::vsep(ui, FADER_HEIGHT + 96.0);
+        changed |= mastering(ui, &mut studio.project.master_effects);
     });
     if let Some(id) = select {
         studio.select(id);
@@ -260,6 +264,40 @@ pub fn show(ui: &mut Ui, studio: &mut Studio) {
     if changed {
         studio.sync();
     }
+}
+
+/// One-click mastering styles for the whole song.
+fn mastering(ui: &mut Ui, effects: &mut Vec<crate::project::effects::Effect>) -> bool {
+    use crate::project::effects::{MASTERING, mastering, mastering_name};
+    let current = mastering_name(effects);
+    let mut changed = false;
+    ui.vertical(|ui| {
+        ui.set_width(MASTERING_WIDTH);
+        ui.spacing_mut().item_spacing.y = 3.0;
+        name_label(ui, "Mastering", TEXT);
+        ui.add_space(2.0);
+        for (name, caption) in MASTERING {
+            let on = current == Some(name);
+            let r = ui
+                .add(
+                    egui::Button::selectable(on, egui::RichText::new(name).font(font(12.5)))
+                        .min_size(vec2(MASTERING_WIDTH, 24.0)),
+                )
+                .on_hover_text(caption);
+            if r.clicked() && !on {
+                *effects = mastering(name);
+                changed = true;
+            }
+        }
+        if current.is_none() {
+            ui.label(
+                egui::RichText::new("Custom")
+                    .font(font(11.0))
+                    .color(TEXT_DIM),
+            );
+        }
+    });
+    changed
 }
 
 #[cfg(test)]

@@ -16,6 +16,8 @@ pub enum Action {
     Open,
     Save,
     Export,
+    ImportMidi,
+    ExportMidi,
 }
 
 #[derive(Clone, Copy)]
@@ -166,7 +168,7 @@ fn display(ui: &mut Ui, studio: &mut Studio) {
                 ui.vertical(|ui| {
                     ui.spacing_mut().item_spacing.y = 2.0;
                     caption(ui, "KEY");
-                    ui.label(egui::RichText::new(&studio.project.key).font(bold(13.0)));
+                    key_picker(ui, studio);
                 });
 
                 theme::vsep(ui, 26.0);
@@ -177,6 +179,65 @@ fn display(ui: &mut Ui, studio: &mut Studio) {
                 });
             });
         });
+}
+
+/// The song's key; click to pick another, optionally moving the notes with it.
+fn key_picker(ui: &mut Ui, studio: &mut Studio) {
+    use crate::music::{Key, NOTE_NAMES};
+    let current = studio.key();
+    let r = ui
+        .add(
+            egui::Label::new(egui::RichText::new(&studio.project.key).font(bold(13.0)))
+                .sense(Sense::click()),
+        )
+        .on_hover_text("Click to change the key")
+        .on_hover_cursor(egui::CursorIcon::PointingHand);
+    let move_id = ui.scope_id().with("move-notes");
+    egui::Popup::menu(&r).show(|ui| {
+        let mut move_notes = ui.data(|d| d.get_temp::<bool>(move_id)).unwrap_or(true);
+        ui.label(egui::RichText::new("Song key").font(bold(13.0)));
+        ui.add_space(4.0);
+        let mut picked = None;
+        for minor in [false, true] {
+            ui.label(
+                egui::RichText::new(if minor { "Minor" } else { "Major" })
+                    .font(font(11.0))
+                    .color(TEXT_DIM),
+            );
+            egui::Grid::new(("keys", minor))
+                .spacing(vec2(2.0, 2.0))
+                .show(ui, |ui| {
+                    for root in 0..12u8 {
+                        let k = Key { root, minor };
+                        let label = if minor {
+                            format!("{}m", NOTE_NAMES[root as usize])
+                        } else {
+                            NOTE_NAMES[root as usize].to_string()
+                        };
+                        if ui
+                            .add(
+                                egui::Button::selectable(k == current, label)
+                                    .min_size(vec2(36.0, 24.0)),
+                            )
+                            .clicked()
+                        {
+                            picked = Some(k);
+                        }
+                        if root == 5 {
+                            ui.end_row();
+                        }
+                    }
+                });
+            ui.add_space(4.0);
+        }
+        ui.checkbox(&mut move_notes, "Move my notes to the new key")
+            .on_hover_text("Transposes every instrument track; drums stay as they are");
+        ui.data_mut(|d| d.insert_temp(move_id, move_notes));
+        if let Some(k) = picked {
+            studio.set_key(k, move_notes);
+            ui.close();
+        }
+    });
 }
 
 pub fn show(
@@ -214,6 +275,13 @@ pub fn show(
                 ui.separator();
                 if item(ui, icons::DOWNLOAD, "Export Song…", "Ctrl+E") {
                     action = Action::Export;
+                }
+                ui.separator();
+                if item(ui, icons::FILE_MUSIC, "Import MIDI…", "") {
+                    action = Action::ImportMidi;
+                }
+                if item(ui, icons::FILE_MUSIC, "Export MIDI…", "") {
+                    action = Action::ExportMidi;
                 }
             });
             ui.add_space(4.0);

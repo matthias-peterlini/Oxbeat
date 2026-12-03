@@ -5,6 +5,7 @@ use egui::{Align2, Color32, Rect, Sense, Shape, Stroke, StrokeKind, Ui, pos2, ve
 use super::icons;
 use std::collections::HashMap;
 use std::sync::Arc;
+use std::sync::atomic::{AtomicU32, Ordering};
 
 use super::studio::{Studio, Waveform};
 use super::theme::{
@@ -17,7 +18,21 @@ use crate::project::{Track, TrackKind};
 const ROW_HEIGHT: f32 = 64.0;
 const HEADER_WIDTH: f32 = 230.0;
 const RULER_HEIGHT: f32 = 28.0;
-const PX_PER_BEAT: f32 = 30.0;
+/// Horizontal zoom: pixels per beat, changed with Ctrl + scroll or the zoom buttons.
+static ZOOM: AtomicU32 = AtomicU32::new(30.0f32.to_bits());
+const MIN_ZOOM: f32 = 8.0;
+const MAX_ZOOM: f32 = 160.0;
+
+fn ppb() -> f32 {
+    f32::from_bits(ZOOM.load(Ordering::Relaxed))
+}
+
+fn set_zoom(px_per_beat: f32) {
+    ZOOM.store(
+        px_per_beat.clamp(MIN_ZOOM, MAX_ZOOM).to_bits(),
+        Ordering::Relaxed,
+    );
+}
 const MIN_BARS: f64 = 32.0;
 const MONITOR: Color32 = Color32::from_rgb(0x34, 0xc3, 0x8f);
 /// Clips move and stretch in whole beats; holding Shift allows sixteenths.
@@ -46,6 +61,13 @@ struct Requests {
     /// Make an empty clip on (track, starting at beat).
     new_clip: Option<(u64, f64)>,
     delete_track: Option<u64>,
+    duplicate_track: Option<u64>,
+    /// (track, -1 up / 1 down)
+    move_track: Option<(u64, i32)>,
+    rename: Option<u64>,
+    copy: Option<u64>,
+    /// Paste on this track.
+    paste: Option<u64>,
 }
 
 fn kind_icon(kind: &TrackKind) -> &'static str {
@@ -59,7 +81,8 @@ fn kind_icon(kind: &TrackKind) -> &'static str {
 /// Subtitle under the track name: the sound it plays, or "Voice".
 fn kind_label(track: &Track) -> String {
     match track.sound() {
-        Some(s) => crate::project::display_name(s),
+        Some(s) => crate::music::starter::known_name(s)
+            .map_or_else(|| crate::project::display_name(s), str::to_string),
         None => "Voice".into(),
     }
 }
@@ -85,9 +108,16 @@ pub fn show(ui: &mut Ui, studio: &mut Studio, browser: &mut super::sound_browser
         .map(|c| c.start_beat + c.length_beats)
         .fold(MIN_BARS * 4.0, f64::max)
         .max(studio.position + 16.0);
-    let lane_width = (end_beat as f32) * PX_PER_BEAT;
+    let lane_width = (end_beat as f32) * ppb();
     let rows = studio.project.tracks.len() as f32;
 
+    // Ctrl + scroll (or a pinch) zooms the arrangement.
+    if ui.rect_contains_pointer(ui.max_rect()) {
+        let zoom = ui.input(|i| i.zoom_delta());
+        if zoom != 1.0 {
+            set_zoom(ppb() * zoom);
+        }
+    }
     egui::ScrollArea::both()
         .auto_shrink([false, false])
         .show(ui, |ui| {
@@ -116,6 +146,28 @@ pub fn show(ui: &mut Ui, studio: &mut Studio, browser: &mut super::sound_browser
                 [pos2(lane_x, area.top()), pos2(lane_x, area.bottom())],
                 Stroke::new(1.0, BORDER),
             );
+            // Zoom buttons in the corner above the track names.
+            let corner = Rect::from_min_size(
+                pos2(lane_x - 70.0, area.top() + 2.0),
+                vec2(64.0, RULER_HEIGHT - 4.0),
+            );
+            ui.scope_builder(egui::UiBuilder::new().max_rect(corner), |ui| {
+                ui.horizontal_centered(|ui| {
+                    ui.spacing_mut().item_spacing.x = 2.0;
+                    if theme::icon_button(ui, icons::ZOOM_OUT, 24.0, false)
+                        .on_hover_text("Zoom out  (Ctrl + scroll)")
+                        .clicked()
+                    {
+                        set_zoom(ppb() / 1.4);
+                    }
+                    if theme::icon_button(ui, icons::ZOOM_IN, 24.0, false)
+                        .on_hover_text("Zoom in  (Ctrl + scroll)")
+                        .clicked()
+                    {
+                        set_zoom(ppb() * 1.4);
+                    }
+                });
+            });
 
             let selected = studio.selected();
             let tempo = studio.project.tempo_bpm;
@@ -123,6 +175,9 @@ pub fn show(ui: &mut Ui, studio: &mut Studio, browser: &mut super::sound_browser
             let mut req = Requests::default();
             let mut pick_sound = None;
             let selected_clip = studio.selected_clip;
+            let has_clipboard = studio.has_clipboard();
+            let rename_id = ui.scope_id().with("renaming");
+            let renaming: Option<u64> = ui.data(|d| d.get_temp(rename_id)).flatten();
             for (i, track) in studio.project.tracks.iter_mut().enumerate() {
                 let top = area.top() + RULER_HEIGHT + i as f32 * ROW_HEIGHT;
                 let row = Rect::from_min_size(pos2(area.left(), top), vec2(total.x, ROW_HEIGHT));
@@ -138,14 +193,41 @@ pub fn show(ui: &mut Ui, studio: &mut Studio, browser: &mut super::sound_browser
                     && let Some(p) = resp.interact_pointer_pos()
                     && p.x > lane_x
                 {
-                    let beat = ((p.x - lane_x) / PX_PER_BEAT) as f64;
+                    let beat = ((p.x - lane_x) / ppb()) as f64;
                     req.new_clip = Some((track.id, (beat / 4.0).floor() * 4.0));
                 }
                 let track_id = track.id;
                 resp.context_menu(|ui| {
-                    if ui.button("Delete track").clicked() {
+                    let item = |ui: &mut Ui, icon: &str, label: &str| {
+                        let clicked = ui
+                            .add(
+                                egui::Button::new(theme::icon_text(icon, label, 13.0, TEXT))
+                                    .min_size(vec2(180.0, 26.0)),
+                            )
+                            .clicked();
+                        if clicked {
+                            ui.close();
+                        }
+                        clicked
+                    };
+                    if item(ui, icons::PENCIL, "Rename") {
+                        req.rename = Some(track_id);
+                    }
+                    if item(ui, icons::COPY, "Duplicate track") {
+                        req.duplicate_track = Some(track_id);
+                    }
+                    if has_clipboard && item(ui, icons::PASTE, "Paste at playhead") {
+                        req.paste = Some(track_id);
+                    }
+                    if item(ui, icons::ARROW_UP, "Move up") {
+                        req.move_track = Some((track_id, -1));
+                    }
+                    if item(ui, icons::ARROW_DOWN, "Move down") {
+                        req.move_track = Some((track_id, 1));
+                    }
+                    ui.separator();
+                    if item(ui, icons::TRASH, "Delete track") {
                         req.delete_track = Some(track_id);
-                        ui.close();
                     }
                 });
                 if is_sel {
@@ -161,6 +243,25 @@ pub fn show(ui: &mut Ui, studio: &mut Studio, browser: &mut super::sound_browser
                 );
                 let header = Rect::from_min_size(row.min, vec2(HEADER_WIDTH, ROW_HEIGHT));
                 changed |= track_header(ui, track, header, color, is_sel, &mut pick_sound);
+                if renaming == Some(track.id) {
+                    let field = Rect::from_min_size(
+                        header.min + vec2(62.0, 12.0),
+                        vec2(HEADER_WIDTH - 150.0, 22.0),
+                    );
+                    let mut name = track.name.clone();
+                    let r = ui.put(
+                        field,
+                        egui::TextEdit::singleline(&mut name).font(bold(13.0)),
+                    );
+                    r.request_focus();
+                    if name != track.name && !name.trim().is_empty() {
+                        track.name = name;
+                        changed = true;
+                    }
+                    if r.lost_focus() || ui.input(|i| i.key_pressed(egui::Key::Escape)) {
+                        ui.data_mut(|d| d.insert_temp::<Option<u64>>(rename_id, None));
+                    }
+                }
                 changed |= clips(
                     ui,
                     track,
@@ -176,8 +277,8 @@ pub fn show(ui: &mut Ui, studio: &mut Studio, browser: &mut super::sound_browser
                     && rec_track == track.id
                     && studio.recording
                 {
-                    let x0 = lane_x + from as f32 * PX_PER_BEAT;
-                    let x1 = lane_x + (studio.position.max(from)) as f32 * PX_PER_BEAT;
+                    let x0 = lane_x + from as f32 * ppb();
+                    let x1 = lane_x + (studio.position.max(from)) as f32 * ppb();
                     let r = Rect::from_min_max(
                         pos2(x0 + 1.0, row.top() + 6.0),
                         pos2(x1.max(x0 + 3.0), row.bottom() - 6.0),
@@ -228,6 +329,25 @@ pub fn show(ui: &mut Ui, studio: &mut Studio, browser: &mut super::sound_browser
             if let Some(id) = req.delete_track {
                 studio.delete_track(id);
             }
+            if let Some(id) = req.rename {
+                ui.data_mut(|d| d.insert_temp(rename_id, Some(id)));
+            }
+            if let Some(id) = req.duplicate_track {
+                studio.duplicate_track(id);
+            }
+            if let Some((id, by)) = req.move_track {
+                studio.move_track(id, by);
+            }
+            if let Some(id) = req.copy {
+                studio.select_clip(id);
+                studio.copy_selected_clip();
+            }
+            if let Some(id) = req.paste {
+                studio.select(id);
+                if let Err(e) = studio.paste() {
+                    studio.load_errors.push(e);
+                }
+            }
             if let Some((id, drums)) = pick_sound {
                 studio.select(id);
                 browser.open_for_track(id, drums);
@@ -237,7 +357,7 @@ pub fn show(ui: &mut Ui, studio: &mut Studio, browser: &mut super::sound_browser
             }
 
             // Playhead
-            let x = lane_x + studio.position as f32 * PX_PER_BEAT;
+            let x = lane_x + studio.position as f32 * ppb();
             ui.painter().line_segment(
                 [pos2(x, area.top() + RULER_HEIGHT), pos2(x, area.bottom())],
                 Stroke::new(1.5, TEXT),
@@ -261,16 +381,13 @@ pub fn show(ui: &mut Ui, studio: &mut Studio, browser: &mut super::sound_browser
 fn grid(ui: &Ui, lanes: Rect) {
     let p = ui.painter_at(lanes);
     p.rect_filled(lanes, 0, BG);
-    let beats = (lanes.width() / PX_PER_BEAT) as usize;
+    let beats = (lanes.width() / ppb()) as usize;
     for b in 0..=beats {
-        let x = lanes.left() + b as f32 * PX_PER_BEAT;
+        let x = lanes.left() + b as f32 * ppb();
         if b % 8 == 4 {
             // Shade every other bar very slightly.
             p.rect_filled(
-                Rect::from_min_size(
-                    pos2(x, lanes.top()),
-                    vec2(PX_PER_BEAT * 4.0, lanes.height()),
-                ),
+                Rect::from_min_size(pos2(x, lanes.top()), vec2(ppb() * 4.0, lanes.height())),
                 0,
                 Color32::from_white_alpha(3),
             );
@@ -286,13 +403,13 @@ fn grid(ui: &Ui, lanes: Rect) {
 /// The loop range on the ruler: drag it to move it, drag an end to resize it.
 fn loop_band(ui: &mut Ui, studio: &mut Studio, ruler: Rect) {
     let (from, to) = studio.loop_region;
-    let x = |beat: f64| ruler.left() + beat as f32 * PX_PER_BEAT;
+    let x = |beat: f64| ruler.left() + beat as f32 * ppb();
     let band = Rect::from_min_max(
         pos2(x(from), ruler.top() + 1.0),
         pos2(x(to), ruler.top() + LOOP_BAND_HEIGHT),
     );
     let id = ui.scope_id().with("loop");
-    let beat_at = |p: egui::Pos2| ((p.x - ruler.left()) / PX_PER_BEAT) as f64;
+    let beat_at = |p: egui::Pos2| ((p.x - ruler.left()) / ppb()) as f64;
     let body = ui
         .interact(band, id, Sense::drag())
         .on_hover_cursor(egui::CursorIcon::Grab);
@@ -343,7 +460,7 @@ fn ruler(ui: &mut Ui, studio: &mut Studio, rect: Rect) {
     if (resp.clicked() || resp.dragged())
         && let Some(p) = resp.interact_pointer_pos()
     {
-        let beat = ((p.x - rect.left()) / PX_PER_BEAT).max(0.0) as f64;
+        let beat = ((p.x - rect.left()) / ppb()).max(0.0) as f64;
         studio.locate(beat.floor());
     }
     let painter = ui.painter_at(rect);
@@ -352,9 +469,9 @@ fn ruler(ui: &mut Ui, studio: &mut Studio, rect: Rect) {
         [rect.left_bottom(), rect.right_bottom()],
         Stroke::new(1.0, BORDER),
     );
-    let beats = (rect.width() / PX_PER_BEAT) as usize;
+    let beats = (rect.width() / ppb()) as usize;
     for b in 0..=beats {
-        let x = rect.left() + b as f32 * PX_PER_BEAT;
+        let x = rect.left() + b as f32 * ppb();
         let bar = b % 4 == 0;
         let h = if bar { 9.0 } else { 4.0 };
         painter.line_segment(
@@ -492,14 +609,14 @@ fn clips(
     } else {
         COARSE_GRID
     };
-    let beat_at = |x: f32| ((x - lane_x) / PX_PER_BEAT) as f64;
+    let beat_at = |x: f32| ((x - lane_x) / ppb()) as f64;
     let mut changed = false;
     for clip in &mut track.clips {
-        let x0 = lane_x + clip.start_beat as f32 * PX_PER_BEAT;
+        let x0 = lane_x + clip.start_beat as f32 * ppb();
         let r = Rect::from_min_size(
             pos2(x0 + 1.0, row.top() + 6.0),
             vec2(
-                (clip.length_beats as f32 * PX_PER_BEAT - 2.0).max(2.0),
+                (clip.length_beats as f32 * ppb() - 2.0).max(2.0),
                 ROW_HEIGHT - 12.0,
             ),
         );
@@ -561,6 +678,9 @@ fn clips(
             if !is_audio && item(ui, "Edit notes", "Double-click") {
                 req.edit = Some(clip_id);
             }
+            if item(ui, "Copy", "Ctrl+C") {
+                req.copy = Some(clip_id);
+            }
             if item(ui, "Duplicate", "Ctrl+D") {
                 req.duplicate = Some(clip_id);
             }
@@ -612,8 +732,8 @@ fn clips(
         let notes = painter.with_clip_rect(r.intersect(lane));
         for n in &clip.notes {
             let y = inner.bottom() - (n.pitch.saturating_sub(lo)) as f32 / span * inner.height();
-            let x = inner.left() + n.start_beat as f32 * PX_PER_BEAT;
-            let w = (n.length_beats as f32 * PX_PER_BEAT).max(3.0);
+            let x = inner.left() + n.start_beat as f32 * ppb();
+            let w = (n.length_beats as f32 * ppb()).max(3.0);
             notes.rect_filled(
                 Rect::from_min_size(pos2(x, y - 1.5), vec2(w, 3.0)),
                 1,
@@ -637,7 +757,7 @@ fn draw_waveform(
     if visible.width() <= 0.0 {
         return;
     }
-    let seconds_per_px = 60.0 / tempo.max(1.0) / PX_PER_BEAT as f64;
+    let seconds_per_px = 60.0 / tempo.max(1.0) / ppb() as f64;
     let mid = r.center().y;
     let half = r.height() / 2.0 - 5.0;
     let mut x = visible.left().floor();

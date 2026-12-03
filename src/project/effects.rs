@@ -273,9 +273,70 @@ pub fn preset(name: &str) -> Vec<Effect> {
     }
 }
 
+/// Mastering styles for the whole song, as BandLab and GarageBand offer them.
+pub const MASTERING: [(&str, &str); 5] = [
+    ("Off", "Just the safety limiter"),
+    ("Balanced", "Gentle polish for any song"),
+    ("Warm", "Rounder lows, softer highs"),
+    ("Punchy", "Tighter, harder-hitting drums and bass"),
+    ("Bright & Loud", "Crisp top end, ready for streaming"),
+];
+
+pub fn mastering(name: &str) -> Vec<Effect> {
+    use EffectKind::*;
+    match name {
+        "Balanced" => vec![
+            Effect::with(Eq, &[(0, 1.5), (1, -0.5), (2, 600.0), (3, 1.5)]),
+            Effect::with(
+                Compressor,
+                &[(0, -16.0), (1, 2.0), (2, 20.0), (3, 200.0), (4, 2.5)],
+            ),
+        ],
+        "Warm" => vec![
+            Effect::with(Eq, &[(0, 3.0), (1, 0.5), (2, 400.0), (3, -2.0)]),
+            Effect::with(Distortion, &[(0, 0.08), (1, 0.4), (2, 0.25)]),
+            Effect::with(
+                Compressor,
+                &[(0, -18.0), (1, 2.0), (2, 30.0), (3, 250.0), (4, 3.0)],
+            ),
+        ],
+        "Punchy" => vec![
+            Effect::with(Eq, &[(0, 2.5), (1, -2.0), (2, 350.0), (3, 2.0)]),
+            Effect::with(
+                Compressor,
+                &[(0, -20.0), (1, 4.0), (2, 25.0), (3, 90.0), (4, 5.0)],
+            ),
+        ],
+        "Bright & Loud" => vec![
+            Effect::with(Eq, &[(0, 1.0), (1, 0.0), (2, 1000.0), (3, 4.0)]),
+            Effect::with(
+                Compressor,
+                &[(0, -22.0), (1, 3.5), (2, 10.0), (3, 120.0), (4, 7.0)],
+            ),
+        ],
+        _ => Vec::new(),
+    }
+}
+
+/// Which mastering style `effects` is, if it is one of them unchanged.
+pub fn mastering_name(effects: &[Effect]) -> Option<&'static str> {
+    MASTERING
+        .iter()
+        .map(|(n, _)| *n)
+        .find(|n| mastering(n) == effects)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn mastering_styles_are_recognised() {
+        for (name, _) in MASTERING {
+            assert_eq!(mastering_name(&mastering(name)), Some(name));
+        }
+        assert_eq!(mastering_name(&[Effect::new(EffectKind::Reverb)]), None);
+    }
 
     #[test]
     fn new_effect_has_default_for_every_knob() {

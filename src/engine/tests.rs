@@ -882,3 +882,35 @@ fn loop_is_ignored_while_recording() {
         .unwrap();
     assert!(last > 3.0, "{last}");
 }
+
+#[test]
+fn mastering_changes_the_whole_mix_and_can_be_removed() {
+    use crate::project::effects::{Effect, EffectKind};
+    let loudness = |master: Vec<Effect>| {
+        let mut r = rig(48_000);
+        let (mut p, ids) = project(1);
+        p.master_effects = master;
+        let chain = fx::Chain::build(&p.master_effects, 48_000);
+        r.send(EngineCommand::SetProject(Arc::new(p)));
+        r.send(EngineCommand::SetMasterEffects(Box::new(chain)));
+        r.send(EngineCommand::NoteOn {
+            track: ids[0],
+            pitch: 60,
+            velocity: 100,
+        });
+        let out = r.render(9600);
+        assert!(
+            r.events()
+                .iter()
+                .any(|e| matches!(e, EngineEvent::RetiredEffects(_)))
+        );
+        peak(&out[4800..])
+    };
+    let plain = loudness(Vec::new());
+    let quiet = loudness(vec![Effect::with(
+        EffectKind::Eq,
+        &[(0, -15.0), (1, -15.0), (3, -15.0)],
+    )]);
+    assert!(plain > 0.01);
+    assert!(quiet < plain * 0.85, "{quiet} vs {plain}");
+}

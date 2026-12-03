@@ -1,11 +1,14 @@
 //! The Oxbeat window: Focus layout (top bar, tracks, keyboard strip).
 
+mod autosave;
 mod effects_panel;
 mod history;
 mod icons;
 mod keyboard_strip;
 mod loader;
+mod loops_panel;
 mod mixer;
+mod new_song;
 mod piano_roll;
 mod sound_browser;
 pub mod studio;
@@ -32,6 +35,7 @@ const MIDI_RESCAN: Duration = Duration::from_secs(1);
 const KEY_VELOCITY: u8 = 100;
 /// How often to look for a microphone while a voice track is waiting for one.
 const INPUT_RETRY: Duration = Duration::from_secs(2);
+const AUTOSAVE_EVERY: Duration = Duration::from_secs(20);
 
 pub use theme::apply as apply_theme;
 use theme::{BG, BORDER, RECORD, SURFACE, TEXT_DIM};
@@ -45,6 +49,8 @@ enum Bottom {
     Editor,
     Effects,
     Mixer,
+    /// The loop library.
+    Loops,
 }
 
 pub struct OxbeatApp {
@@ -72,6 +78,16 @@ pub struct OxbeatApp {
     computer_keys: Vec<(Key, u8)>,
     /// Pitch held with the mouse on the on-screen keyboard.
     mouse_note: Option<u8>,
+    /// Style picked in the loop library.
+    loop_genre: crate::music::loops::Genre,
+    new_song_open: bool,
+    /// Last project written to the autosave, and when.
+    autosaved: String,
+    last_autosave: Instant,
+    /// A song from a session that didn't close properly, offered back on launch.
+    recovery: Option<autosave::Recovered>,
+    /// The playing chord pads of the keyboard strip.
+    pub chords: keyboard_strip::Chords,
 }
 
 impl OxbeatApp {
@@ -128,6 +144,12 @@ impl OxbeatApp {
             add_track: sound_browser::Browser::new(packs),
             computer_keys: Vec::new(),
             mouse_note: None,
+            loop_genre: crate::music::loops::Genre::Pop,
+            new_song_open: false,
+            autosaved: String::new(),
+            last_autosave: Instant::now(),
+            recovery: autosave::take(),
+            chords: keyboard_strip::Chords::default(),
         };
         app.rescan_midi();
         #[cfg(debug_assertions)]
@@ -142,6 +164,31 @@ impl OxbeatApp {
         let Ok(what) = std::env::var("OXBEAT_DEMO") else {
             return;
         };
+        // Screenshots are often taken on machines without a sound card.
+        self.audio_error = None;
+        self.essentials_dismissed = true;
+        if what == "newsong" {
+            self.new_song_open = true;
+            return;
+        }
+        // A whole song from a starter, with the loops or the chord pads open.
+        if let Some(rest) = what.strip_prefix("song-") {
+            self.new_project(new_song::Choice::Starter(crate::music::loops::Genre::LoFi));
+            if let Some(keys) = self.studio.project.tracks.get(1).map(|t| t.id) {
+                self.studio.select(keys);
+            }
+            self.studio.locate(18.0);
+            match rest {
+                "chords" => self.chords.on = true,
+                "mixer" => {
+                    self.studio.project.master_effects = crate::project::effects::mastering("Warm");
+                    self.studio.sync();
+                    self.bottom = Bottom::Mixer;
+                }
+                _ => self.bottom = Bottom::Loops,
+            }
+            return;
+        }
         let p = &mut self.studio.project;
         p.add_drums_track("Studio Kit");
         let voice = p.add_voice_track();
@@ -237,17 +284,158 @@ impl OxbeatApp {
         }
     }
 
-    fn new_project(&mut self) {
-        self.bundle = None;
-        let essentials = self
-            .add_track
+    /// Let go of a computer key: a note, or a chord pad (numbers 1 to 7).
+    fn release_pitch(&mut self, p: u8) {
+        if p >= keyboard_strip::CHORD_KEY_BASE {
+            self.chords
+                .release(&self.studio, (p - keyboard_strip::CHORD_KEY_BASE) as usize);
+        } else {
+            self.studio.shared.note_off(p);
+        }
+    }
+
+    fn essentials(&self) -> bool {
+        self.add_track
             .packs
             .is_installed(crate::sounds::essentials::ID)
-            .is_some();
-        self.studio.replace_project(
-            Studio::starter_project(essentials),
-            studio::unsaved_audio_dir(),
-        );
+            .is_some()
+    }
+
+    fn new_project(&mut self, choice: new_song::Choice) {
+        self.bundle = None;
+        let essentials = self.essentials();
+        let project = match choice {
+            new_song::Choice::Empty => Studio::starter_project(essentials),
+            new_song::Choice::Starter(genre) => crate::music::starter::song(genre, essentials),
+        };
+        self.studio
+            .replace_project(project, studio::unsaved_audio_dir());
+        if let Some(first) = self.studio.project.tracks.last().map(|t| t.id) {
+            self.studio.select(first);
+        }
+    }
+
+    /// Bring in the notes of a MIDI file as new tracks at the playhead.
+    fn import_midi(&mut self) {
+        let Some(path) = rfd::FileDialog::new()
+            .set_title("Import a MIDI file")
+            .add_filter("MIDI files", &["mid", "midi"])
+            .pick_file()
+        else {
+            return;
+        };
+        let read = std::fs::read(&path)
+            .map_err(|e| e.to_string())
+            .and_then(|b| crate::project::midi_file::read(&b).map_err(|e| e.to_string()));
+        match read {
+            Ok(m) if m.tracks.is_empty() => {
+                self.error = Some("That MIDI file has no notes in it.".into())
+            }
+            Ok(m) => {
+                let essentials = self.essentials();
+                let song_is_empty = self
+                    .studio
+                    .project
+                    .tracks
+                    .iter()
+                    .all(|t| t.clips.is_empty());
+                if song_is_empty && let Some(bpm) = m.tempo_bpm {
+                    self.studio
+                        .project
+                        .set_tempo(bpm.clamp(40.0, 240.0).round());
+                }
+                let at = (self.studio.position / 4.0).floor() * 4.0;
+                let ids = self.studio.project.add_midi(&m, at, essentials);
+                self.studio.sync();
+                if let Some(id) = ids.first() {
+                    self.studio.select(*id);
+                }
+            }
+            Err(e) => self.error = Some(format!("Could not import the MIDI file. {e}")),
+        }
+    }
+
+    fn export_midi(&mut self) {
+        let Some(mut path) = rfd::FileDialog::new()
+            .set_title("Export notes as MIDI")
+            .set_file_name(format!("{}.mid", self.studio.project.name))
+            .add_filter("MIDI file", &["mid"])
+            .save_file()
+        else {
+            return;
+        };
+        if path.extension().is_none() {
+            path.set_extension("mid");
+        }
+        match crate::project::midi_file::export(&self.studio.project, &path) {
+            Ok(()) => self.notice = Some(format!("The notes were saved as\n{}", path.display())),
+            Err(e) => self.error = Some(format!("Could not export MIDI: {e}")),
+        }
+    }
+
+    /// Write the song to the autosave every so often, if it changed.
+    fn autosave(&mut self) {
+        if self.last_autosave.elapsed() < AUTOSAVE_EVERY || self.studio.recording {
+            return;
+        }
+        self.last_autosave = Instant::now();
+        let Ok(json) = serde_json::to_string(&self.studio.project) else {
+            return;
+        };
+        if json == self.autosaved {
+            return;
+        }
+        if autosave::write(&json, &self.studio.audio_dir, self.bundle.as_deref()).is_ok() {
+            self.autosaved = json;
+        }
+    }
+
+    /// Offer back the song from a session that ended without closing.
+    fn recovery_dialog(&mut self, ctx: &egui::Context) {
+        let Some(rec) = &self.recovery else {
+            return;
+        };
+        let name = rec.project.name.clone();
+        let mut answer = None;
+        egui::Modal::new(egui::Id::unique("recovery"))
+            .frame(
+                egui::Frame::window(&ctx.global_style())
+                    .inner_margin(24)
+                    .corner_radius(12),
+            )
+            .show(ctx, |ui| {
+                ui.set_width(400.0);
+                ui.label(egui::RichText::new("Welcome back").font(theme::bold(17.0)));
+                ui.add_space(8.0);
+                ui.label(
+                    egui::RichText::new(format!(
+                        "Oxbeat closed before \"{name}\" was saved. Your work was kept: do you want it back?"
+                    ))
+                    .color(theme::TEXT_DIM),
+                );
+                ui.add_space(18.0);
+                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                    if theme::primary_button(ui, Some(icons::HISTORY), "Restore").clicked() {
+                        answer = Some(true);
+                    }
+                    if ui.button("Start fresh").clicked() {
+                        answer = Some(false);
+                    }
+                });
+            });
+        match answer {
+            Some(true) => {
+                let rec = self.recovery.take().expect("checked above");
+                self.studio.replace_project(rec.project, rec.audio_dir);
+                self.bundle = rec.bundle;
+                self.studio.mark_on_disk();
+            }
+            Some(false) => {
+                self.recovery = None;
+                autosave::clear();
+            }
+            None => {}
+        }
     }
 
     fn open_project(&mut self) {
@@ -384,7 +572,7 @@ impl OxbeatApp {
             self.open_project();
         }
         if new {
-            self.new_project();
+            self.new_song_open = true;
         }
         if !ctx.egui_wants_keyboard_input() && !self.add_track.open && self.error.is_none() {
             let (undo, redo, duplicate, split) = ctx.input(|i| {
@@ -395,6 +583,20 @@ impl OxbeatApp {
                     command(i, Key::T),
                 )
             });
+            // Copy and paste arrive as events of their own on most systems.
+            let (copy, paste) = ctx.input(|i| {
+                let ev = |want: fn(&egui::Event) -> bool| i.events.iter().any(want);
+                (
+                    ev(|e| matches!(e, egui::Event::Copy)) || command(i, Key::C),
+                    ev(|e| matches!(e, egui::Event::Paste(_))) || command(i, Key::V),
+                )
+            });
+            if copy {
+                self.studio.copy_selected_clip();
+            }
+            if paste && let Err(e) = self.studio.paste() {
+                self.error = Some(e);
+            }
             if undo {
                 self.studio.undo();
             }
@@ -420,14 +622,14 @@ impl OxbeatApp {
                 && let Some(i) = self.computer_keys.iter().position(|(k, _)| k == key)
             {
                 let (_, p) = self.computer_keys.remove(i);
-                self.studio.shared.note_off(p);
+                self.release_pitch(p);
             }
         }
         // Key-ups can go missing (focus loss, file dialogs): release anything not down.
         let stale = ctx.input(|i| stale_keys(&self.computer_keys, |k| i.key_down(k), focused));
         for i in stale.into_iter().rev() {
             let (_, p) = self.computer_keys.remove(i);
-            self.studio.shared.note_off(p);
+            self.release_pitch(p);
         }
 
         if ctx.egui_wants_keyboard_input()
@@ -435,6 +637,8 @@ impl OxbeatApp {
             || self.error.is_some()
             || self.notice.is_some()
             || self.export.is_some()
+            || self.new_song_open
+            || self.recovery.is_some()
         {
             return;
         }
@@ -464,6 +668,20 @@ impl OxbeatApp {
                         if !note {
                             self.studio.delete_selected_clip();
                         }
+                    }
+                    Key::Num1
+                    | Key::Num2
+                    | Key::Num3
+                    | Key::Num4
+                    | Key::Num5
+                    | Key::Num6
+                    | Key::Num7
+                        if self.chords.on =>
+                    {
+                        let degree = key as usize - Key::Num1 as usize;
+                        self.chords.press(&self.studio, degree, self.octave);
+                        self.computer_keys
+                            .push((key, keyboard_strip::CHORD_KEY_BASE + degree as u8));
                     }
                     Key::Z => self.octave = (self.octave - 1).max(MIN_OCTAVE),
                     Key::X => self.octave = (self.octave + 1).min(MAX_OCTAVE),
@@ -569,6 +787,11 @@ impl OxbeatApp {
 }
 
 impl eframe::App for OxbeatApp {
+    fn on_exit(&mut self) {
+        // A clean exit: nothing to recover next time.
+        autosave::clear();
+    }
+
     fn logic(&mut self, ctx: &egui::Context, _frame: &mut eframe::Frame) {
         self.studio.drain_events();
         self.manage_input();
@@ -634,7 +857,9 @@ impl eframe::App for OxbeatApp {
                 action = top_bar::show(ui, &mut self.studio, &mut self.add_track);
             });
         match action {
-            top_bar::Action::New => self.new_project(),
+            top_bar::Action::New => self.new_song_open = true,
+            top_bar::Action::ImportMidi => self.import_midi(),
+            top_bar::Action::ExportMidi => self.export_midi(),
             top_bar::Action::Open => self.open_project(),
             top_bar::Action::Save => self.save_project(),
             top_bar::Action::Export => self.export_song(&ctx),
@@ -663,6 +888,7 @@ impl eframe::App for OxbeatApp {
                             (Bottom::Editor, icons::PENCIL, "Note editor"),
                             (Bottom::Effects, icons::SLIDERS, "Effects"),
                             (Bottom::Mixer, icons::MIXER, "Mixer"),
+                            (Bottom::Loops, icons::LOOPS, "Loops"),
                         ] {
                             if theme::icon_button(ui, glyph, 30.0, self.bottom == tab)
                                 .on_hover_text(tip)
@@ -679,10 +905,20 @@ impl eframe::App for OxbeatApp {
                             &mut self.octave,
                             &mut self.mouse_note,
                             &self.keyboards,
+                            &mut self.chords,
                         ),
                         Bottom::Editor => piano_roll::show(ui, &mut self.studio, &mut self.editor),
                         Bottom::Effects => effects_panel::show(ui, &mut self.studio),
                         Bottom::Mixer => mixer::show(ui, &mut self.studio),
+                        Bottom::Loops => {
+                            let essentials = self.essentials();
+                            loops_panel::show(
+                                ui,
+                                &mut self.studio,
+                                &mut self.loop_genre,
+                                essentials,
+                            )
+                        }
                     });
                 });
             });
@@ -710,6 +946,11 @@ impl eframe::App for OxbeatApp {
 ",
             ));
         }
+        if let Some(choice) = new_song::show(&ctx, &mut self.new_song_open) {
+            self.new_project(choice);
+        }
+        self.recovery_dialog(&ctx);
+        self.autosave();
         self.export_dialog(&ctx);
         self.error_dialog(&ctx);
     }
